@@ -61,6 +61,25 @@ class MetadataController extends Controller
             $query->where('is_free', $request->filter_akses === 'gratis' ? 1 : 0);
         }
 
+        $relevanceTerm = trim((string) $request->input('filter_nama', ''));
+        if ($relevanceTerm === '') {
+            $relevanceTerm = trim((string) $request->input('search', ''));
+        }
+
+        if ($relevanceTerm !== '') {
+            $normalizedTerm = mb_strtolower($relevanceTerm);
+            $query->orderByRaw(
+                'CASE
+                    WHEN LOWER(metadata.nama) = ? THEN 0
+                    WHEN LOWER(metadata.nama) LIKE ? THEN 1
+                    WHEN LOWER(metadata.nama) LIKE ? THEN 2
+                    ELSE 3
+                END',
+                [$normalizedTerm, $normalizedTerm.'%', '% '.$normalizedTerm.'%']
+            );
+            $query->orderByRaw('INSTR(LOWER(metadata.nama), ?) ASC', [$normalizedTerm]);
+        }
+
         $data = $query
             ->orderByRaw('metadata.is_free DESC')           // free di atas
             ->orderByRaw('data_avail.max_year IS NULL, data_avail.max_year DESC')
