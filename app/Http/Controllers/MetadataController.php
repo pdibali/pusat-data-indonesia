@@ -774,8 +774,8 @@ class MetadataController extends Controller
     {
 
         $request->validate([
-            'nama'                  => ['required','max:100',Rule::unique('metadata','nama')],
-            'alias'                 => 'nullable|max:100',
+            'nama'                  => ['required', 'string', 'max:255', Rule::unique('metadata', 'nama')],
+            'alias'                 => 'nullable|string|max:255',
             'konsep'                => 'required',
             'definisi'              => 'required',
             'klasifikasi_id'        => 'required|exists:klasifikasi,klasifikasi_id',
@@ -861,8 +861,8 @@ class MetadataController extends Controller
     public function update(Request $request, Metadata $metadata)
     {
         $request->validate([
-            'nama'                  => ['required', 'max:100', Rule::unique('metadata', 'nama')->ignore($metadata->metadata_id, 'metadata_id')],
-            'alias'                 => 'nullable|max:100',
+            'nama'                  => ['required', 'string', 'max:255', Rule::unique('metadata', 'nama')->ignore($metadata->metadata_id, 'metadata_id')],
+            'alias'                 => 'nullable|string|max:255',
             'konsep'                => 'required',
             'definisi'              => 'required',
             'klasifikasi_id'        => 'required|exists:klasifikasi,klasifikasi_id',

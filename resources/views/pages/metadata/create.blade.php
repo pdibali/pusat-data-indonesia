@@ -78,6 +78,7 @@
                             Nama <span class="text-red-500">*</span>
                         </label>
                         <input type="text" name="nama" id="nama" value="{{ old('nama') }}"
+                            maxlength="255"
                             class="w-full border @error('nama') border-red-400 @else border-gray-300 @enderror
                                    rounded-sm focus:outline-none focus:ring-2 focus:ring-sky-400 px-2 py-2 text-xs"
                             autocomplete="off">
@@ -93,6 +94,7 @@
                     <div>
                         <label class="block font-medium text-sm mb-1">Alias</label>
                         <input type="text" name="alias" value="{{ old('alias') }}"
+                            maxlength="255"
                             class="w-full border border-gray-300 rounded-sm focus:outline-none focus:ring-2
                                    focus:ring-sky-400 px-2 py-2 text-xs">
                     </div>
