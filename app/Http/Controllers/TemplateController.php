@@ -2,12 +2,12 @@
 
 namespace App\Http\Controllers;
 
-use App\Models\Tampilan;
+use App\Models\Data;
 use App\Models\IsiTampilan;
 use App\Models\Klasifikasi;
-use App\Models\Metadata;
 use App\Models\Location;
-use App\Models\Data;
+use App\Models\Metadata;
+use App\Models\Tampilan;
 use App\Services\SubscriptionLimitsService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -20,7 +20,7 @@ class TemplateController extends Controller
 
     public function index()
     {
-        if (!Auth::check()) {
+        if (! Auth::check()) {
             return redirect()->route('template.create');
         }
 
@@ -35,6 +35,7 @@ class TemplateController extends Controller
     public function restoreState(Request $request)
     {
         $state = session('wilayah_state', []);
+
         return response()->json(['success' => true, 'state' => $state]);
     }
 
@@ -67,8 +68,8 @@ class TemplateController extends Controller
     public function createByKlasifikasi()
     {
         $klasifikasiList = Klasifikasi::whereHas('metadata', function ($q) {
-        $q->where('status', Metadata::STATUS_ACTIVE);
-            })
+            $q->where('status', Metadata::STATUS_ACTIVE);
+        })
             ->orderBy('nama_klasifikasi')
             ->pluck('nama_klasifikasi');
 
@@ -99,49 +100,55 @@ class TemplateController extends Controller
 
     public function searchMetadata(Request $request)
     {
-        $q           = trim($request->input('q', ''));
+        $q = trim($request->input('q', ''));
         $klasifikasi = $request->input('klasifikasi', '');
-        $locationId  = $request->input('location_id', '');
+        $locationId = $request->input('location_id', '');
 
-        $query = Metadata::where('status', Metadata::STATUS_ACTIVE)
-            ->orderBy('nama');
+        $query = Metadata::where('status', Metadata::STATUS_ACTIVE);
 
         if ($klasifikasi !== '') {
-            $query->whereHas('klasifikasi', fn($q) => $q->where('nama_klasifikasi', $klasifikasi));
+            $query->whereHas('klasifikasi', fn ($q) => $q->where('nama_klasifikasi', $klasifikasi));
         }
 
         if ($locationId !== '') {
             $query->whereHas('data', function ($q) use ($locationId) {
                 $q->where('location_id', $locationId)
-                ->where('status', Data::STATUS_AVAILABLE);
+                    ->where('status', Data::STATUS_AVAILABLE);
             });
         }
 
         $limit = ($q === '' && $klasifikasi === '' && $locationId === '') ? 20 : 30;
 
-        $resultsQuery = clone $query;
         if ($q !== '') {
-            $resultsQuery->where('nama', 'like', "{$q}%");
+            $searchTerms = preg_split('/\s+/u', $q, -1, PREG_SPLIT_NO_EMPTY) ?: [];
+            $query->where(function ($searchQuery) use ($searchTerms) {
+                foreach ($searchTerms as $term) {
+                    $searchQuery->where('nama', 'like', "%{$term}%");
+                }
+            });
+
+            $normalizedQuery = mb_strtolower($q);
+            $firstTerm = mb_strtolower($searchTerms[0] ?? $q);
+            $query->orderByRaw(
+                'CASE
+                    WHEN LOWER(metadata.nama) = ? THEN 0
+                    WHEN LOWER(metadata.nama) LIKE ? THEN 1
+                    WHEN LOWER(metadata.nama) LIKE ? THEN 2
+                    WHEN LOWER(metadata.nama) LIKE ? THEN 3
+                    ELSE 4
+                END',
+                [$normalizedQuery, $normalizedQuery.'%', $firstTerm.'%', '% '.$firstTerm.'%']
+            )
+                ->orderByRaw('INSTR(LOWER(metadata.nama), ?) ASC', [$firstTerm]);
         }
 
-        $results = $resultsQuery->with('klasifikasi')
+        $results = $query->orderBy('nama')
+            ->with('klasifikasi')
             ->limit($limit)
             ->get(['metadata_id', 'nama', 'klasifikasi_id', 'satuan_data', 'frekuensi_penerbitan']);
 
-        if ($q !== '' && $results->isEmpty()) {
-            $searchTerms = preg_split('/\s+/u', $q, -1, PREG_SPLIT_NO_EMPTY) ?: [];
-            $fallbackQuery = clone $query;
-            foreach ($searchTerms as $term) {
-                $fallbackQuery->where('nama', 'like', "%{$term}%");
-            }
-
-            $results = $fallbackQuery->with('klasifikasi')
-                ->limit($limit)
-                ->get(['metadata_id', 'nama', 'klasifikasi_id', 'satuan_data', 'frekuensi_penerbitan']);
-        }
-
         return response()->json(
-            $results->map(fn($m) => array_merge($m->toArray(), ['klasifikasi' => $m->klasifikasi?->nama_klasifikasi]))
+            $results->map(fn ($m) => array_merge($m->toArray(), ['klasifikasi' => $m->klasifikasi?->nama_klasifikasi]))
         );
     }
 
@@ -153,16 +160,16 @@ class TemplateController extends Controller
     public function fetchMetadataPreview(Request $request)
     {
         $request->validate([
-            'metadata_ids'   => 'required|array',
+            'metadata_ids' => 'required|array',
             'metadata_ids.*' => 'integer|exists:metadata,metadata_id',
-            'location_ids'   => 'nullable|array',
+            'location_ids' => 'nullable|array',
             'location_ids.*' => 'integer|exists:location,location_id',
             // Filter waktu opsional
-            'frekuensi'      => 'nullable|string',
-            'year_from'      => 'nullable|integer',
-            'year_to'        => 'nullable|integer',
-            'period_from'    => 'nullable|integer',
-            'period_to'      => 'nullable|integer',
+            'frekuensi' => 'nullable|string',
+            'year_from' => 'nullable|integer',
+            'year_to' => 'nullable|integer',
+            'period_from' => 'nullable|integer',
+            'period_to' => 'nullable|integer',
         ]);
 
         $metadataIds = $request->metadata_ids;
@@ -172,18 +179,17 @@ class TemplateController extends Controller
             ->where('status', Metadata::STATUS_ACTIVE)
             ->with('klasifikasi')
             ->get(['metadata_id', 'nama', 'klasifikasi_id', 'satuan_data', 'frekuensi_penerbitan'])
-            ->map(fn($m) => array_merge(
+            ->map(fn ($m) => array_merge(
                 $m->toArray(),
                 ['klasifikasi' => $m->klasifikasi?->nama_klasifikasi]
-        ));
-
+            ));
 
         $grouped = [
-            'dekade'   => [],
-            'tahunan'  => [],
+            'dekade' => [],
+            'tahunan' => [],
             'semester' => [],
-            'kuartal'  => [],
-            'bulanan'  => [],
+            'kuartal' => [],
+            'bulanan' => [],
         ];
 
         // foreach ($metadataList as $m) {
@@ -218,7 +224,9 @@ class TemplateController extends Controller
         // }
         foreach ($metadataList as $m) {
             $freq = strtolower($m['frekuensi_penerbitan'] ?? '');
-            if (!isset($grouped[$freq])) continue;
+            if (! isset($grouped[$freq])) {
+                continue;
+            }
 
             $hasData = $this->checkMetadataHasDataInPeriod(
                 $m['metadata_id'],
@@ -226,16 +234,18 @@ class TemplateController extends Controller
                 $request
             );
 
-            if (!$hasData) continue;
+            if (! $hasData) {
+                continue;
+            }
 
             $item = $m; // sudah array, tidak perlu toArray()
 
-            if (!empty($locationIds)) {
+            if (! empty($locationIds)) {
                 $item['locations'] = Location::whereIn('location_id', $locationIds)
                     ->select('location_id', 'nama_wilayah')
                     ->get()
-                    ->map(fn($l) => [
-                        'location_id'  => $l->location_id,
+                    ->map(fn ($l) => [
+                        'location_id' => $l->location_id,
                         'nama_wilayah' => $l->nama_wilayah,
                         'has_children' => $this->hasChildrenWithData($l->location_id, $m['metadata_id']),
                     ])->toArray();
@@ -246,11 +256,11 @@ class TemplateController extends Controller
             $grouped[$freq][] = $item;
         }
 
-                return response()->json([
-                    'success' => true,
-                    'grouped' => $grouped,
-                ]);
-            }
+        return response()->json([
+            'success' => true,
+            'grouped' => $grouped,
+        ]);
+    }
 
     // ═══════════════════════════════════════════════════════════
     // AJAX — ambil metadata berdasarkan klasifikasi + location + periode
@@ -259,71 +269,72 @@ class TemplateController extends Controller
     public function fetchByKlasifikasi(Request $request)
     {
         $request->validate([
-            'klasifikasi'    => 'required|string',
-            'location_ids'   => 'nullable|array',
+            'klasifikasi' => 'required|string',
+            'location_ids' => 'nullable|array',
             'location_ids.*' => 'integer|exists:location,location_id',
-            'frekuensi'      => 'nullable|string',
-            'year_from'      => 'nullable|integer',
-            'year_to'        => 'nullable|integer',
-            'period_from'    => 'nullable|integer',
-            'period_to'      => 'nullable|integer',
+            'frekuensi' => 'nullable|string',
+            'year_from' => 'nullable|integer',
+            'year_to' => 'nullable|integer',
+            'period_from' => 'nullable|integer',
+            'period_to' => 'nullable|integer',
         ]);
 
         $klasifikasi = $request->klasifikasi;
         $locationIds = array_map('intval', $request->input('location_ids', []));
 
         $query = Metadata::where('status', Metadata::STATUS_ACTIVE)
-            ->whereHas('klasifikasi', fn($q) => $q->where('nama_klasifikasi', $klasifikasi))
+            ->whereHas('klasifikasi', fn ($q) => $q->where('nama_klasifikasi', $klasifikasi))
             ->orderBy('nama');
 
-        if (!empty($locationIds)) {
+        if (! empty($locationIds)) {
             $query->whereHas('data', function ($q) use ($locationIds) {
                 $q->whereIn('location_id', $locationIds)
-                ->where('status', Data::STATUS_AVAILABLE);
+                    ->where('status', Data::STATUS_AVAILABLE);
             });
         }
 
         $metadataList = $query->with('klasifikasi')->get([
-            'metadata_id', 'nama', 'klasifikasi_id', 'satuan_data', 'frekuensi_penerbitan'
+            'metadata_id', 'nama', 'klasifikasi_id', 'satuan_data', 'frekuensi_penerbitan',
         ]);
 
-        $locationMap = !empty($locationIds)
+        $locationMap = ! empty($locationIds)
             ? Location::whereIn('location_id', $locationIds)
                 ->pluck('nama_wilayah', 'location_id')
             : collect();
 
         $rows = [];
         $grouped = [
-            'dekade'   => [],
-            'tahunan'  => [],
+            'dekade' => [],
+            'tahunan' => [],
             'semester' => [],
-            'kuartal'  => [],
-            'bulanan'  => [],
+            'kuartal' => [],
+            'bulanan' => [],
         ];
 
         foreach ($metadataList as $m) {
             $freq = strtolower($m->frekuensi_penerbitan);
 
-            if (!isset($grouped[$freq])) {
+            if (! isset($grouped[$freq])) {
                 continue;
             }
 
             // Jika tidak pilih wilayah → tampilkan global
             if (empty($locationIds)) {
                 $row = [
-                    'metadata_id'          => $m->metadata_id,
-                    'nama'                 => $m->nama,
-                    'klasifikasi'          => $m->klasifikasi?->nama_klasifikasi,
-                    'satuan_data'          => $m->satuan_data,
+                    'metadata_id' => $m->metadata_id,
+                    'nama' => $m->nama,
+                    'klasifikasi' => $m->klasifikasi?->nama_klasifikasi,
+                    'satuan_data' => $m->satuan_data,
                     'frekuensi_penerbitan' => $m->frekuensi_penerbitan,
-                    'location_id'          => null,
-                    'nama_wilayah'         => 'Semua Wilayah',
-                    'has_children'         => false,
-                    'depth'                => 0,
+                    'location_id' => null,
+                    'nama_wilayah' => 'Semua Wilayah',
+                    'has_children' => false,
+                    'depth' => 0,
                 ];
 
                 $rows[] = $row;
                 $grouped[$freq][] = $row;
+
                 continue;
             }
 
@@ -335,20 +346,20 @@ class TemplateController extends Controller
 
                 $checkQuery = $this->applyTimeFilter($checkQuery, $request);
 
-                if (!$checkQuery->exists()) {
+                if (! $checkQuery->exists()) {
                     continue;
                 }
 
                 $row = [
-                    'metadata_id'          => $m->metadata_id,
-                    'nama'                 => $m->nama,
-                    'klasifikasi'          => $m->klasifikasi,
-                    'satuan_data'          => $m->satuan_data,
+                    'metadata_id' => $m->metadata_id,
+                    'nama' => $m->nama,
+                    'klasifikasi' => $m->klasifikasi,
+                    'satuan_data' => $m->satuan_data,
                     'frekuensi_penerbitan' => $m->frekuensi_penerbitan,
-                    'location_id'          => $locId,
-                    'nama_wilayah'         => $locationMap[$locId] ?? '-',
-                    'has_children'         => $this->hasChildrenWithData($locId, $m->metadata_id),
-                    'depth'                => 0,
+                    'location_id' => $locId,
+                    'nama_wilayah' => $locationMap[$locId] ?? '-',
+                    'has_children' => $this->hasChildrenWithData($locId, $m->metadata_id),
+                    'depth' => 0,
                 ];
 
                 $rows[] = $row;
@@ -358,9 +369,9 @@ class TemplateController extends Controller
 
         return response()->json([
             'success' => true,
-            'rows'    => $rows,
+            'rows' => $rows,
             'grouped' => $grouped,
-            'total'   => count($rows),
+            'total' => count($rows),
         ]);
     }
 
@@ -373,13 +384,13 @@ class TemplateController extends Controller
     public function fetchByWilayah(Request $request)
     {
         $request->validate([
-            'location_ids'   => 'required|array|min:1',
+            'location_ids' => 'required|array|min:1',
             'location_ids.*' => 'integer|exists:location,location_id',
-            'frekuensi'      => 'nullable|string',
-            'year_from'      => 'nullable|integer',
-            'year_to'        => 'nullable|integer',
-            'period_from'    => 'nullable|integer',
-            'period_to'      => 'nullable|integer',
+            'frekuensi' => 'nullable|string',
+            'year_from' => 'nullable|integer',
+            'year_to' => 'nullable|integer',
+            'period_from' => 'nullable|integer',
+            'period_to' => 'nullable|integer',
         ]);
 
         $locationIds = array_map('intval', $request->location_ids);
@@ -395,9 +406,9 @@ class TemplateController extends Controller
         if (empty($metadataIds)) {
             return response()->json([
                 'success' => true,
-                'rows'    => [],
+                'rows' => [],
                 'grouped' => ['dekade' => [], 'tahunan' => [], 'semester' => [], 'kuartal' => [], 'bulanan' => []],
-                'total'   => 0,
+                'total' => 0,
             ]);
         }
 
@@ -410,7 +421,7 @@ class TemplateController extends Controller
             ->pluck('nama_wilayah', 'location_id');
 
         // Bangun flat rows: metadata × lokasi yang benar-benar punya data
-        $rows    = [];
+        $rows = [];
         $grouped = ['dekade' => [], 'tahunan' => [], 'semester' => [], 'kuartal' => [], 'bulanan' => []];
 
         foreach ($metadataList as $m) {
@@ -423,18 +434,20 @@ class TemplateController extends Controller
 
                 $checkQuery = $this->applyTimeFilter($checkQuery, $request);
 
-                if (!$checkQuery->exists()) continue;
+                if (! $checkQuery->exists()) {
+                    continue;
+                }
 
                 $row = [
-                    'metadata_id'          => $m->metadata_id,
-                    'nama'                 => $m->nama,
-                    'klasifikasi'          => $m->klasifikasi?->nama_klasifikasi,
-                    'satuan_data'          => $m->satuan_data,
+                    'metadata_id' => $m->metadata_id,
+                    'nama' => $m->nama,
+                    'klasifikasi' => $m->klasifikasi?->nama_klasifikasi,
+                    'satuan_data' => $m->satuan_data,
                     'frekuensi_penerbitan' => $m->frekuensi_penerbitan,
-                    'location_id'          => $locId,
-                    'nama_wilayah'         => $locationMap[$locId] ?? '-',
-                    'has_children'         => $this->hasChildrenWithData($locId, $m->metadata_id),
-                    'depth'                => 0,
+                    'location_id' => $locId,
+                    'nama_wilayah' => $locationMap[$locId] ?? '-',
+                    'has_children' => $this->hasChildrenWithData($locId, $m->metadata_id),
+                    'depth' => 0,
                 ];
 
                 $rows[] = $row;
@@ -447,9 +460,9 @@ class TemplateController extends Controller
 
         return response()->json([
             'success' => true,
-            'rows'    => $rows,
+            'rows' => $rows,
             'grouped' => $grouped,
-            'total'   => count($rows),
+            'total' => count($rows),
         ]);
     }
 
@@ -469,7 +482,7 @@ class TemplateController extends Controller
 
         $childLevel = $this->getDirectChildLevel($locationId);
 
-        if (!$childLevel) {
+        if (! $childLevel) {
             return response()->json(['children' => []]);
         }
 
@@ -480,26 +493,26 @@ class TemplateController extends Controller
         $childSuffix = match ($childLevel) {
             'kabupaten' => ['suffix' => '000000', 'not_suffix' => '00000000'],
             'kecamatan' => ['suffix' => '0000',   'not_suffix' => '000000'],
-            'desa'      => ['suffix' => null,      'not_suffix' => '0000'],
-            default     => null,
+            'desa' => ['suffix' => null,      'not_suffix' => '0000'],
+            default => null,
         };
 
-        if (!$childSuffix) {
+        if (! $childSuffix) {
             return response()->json(['children' => []]);
         }
 
         $prefix = $this->getLocationPrefix($locationId);
 
         // Cari semua location_id anak langsung yang punya data untuk metadata ini
-        $childLocQuery = Location::where('location_id', 'like', $prefix . '%')
+        $childLocQuery = Location::where('location_id', 'like', $prefix.'%')
             ->where('location_id', '!=', $locationId);
 
         if ($childSuffix['suffix']) {
-            $childLocQuery->whereRaw("RIGHT(CAST(location_id AS CHAR), ?) = ?",
+            $childLocQuery->whereRaw('RIGHT(CAST(location_id AS CHAR), ?) = ?',
                 [strlen($childSuffix['suffix']), $childSuffix['suffix']]);
         }
 
-        $childLocQuery->whereRaw("RIGHT(CAST(location_id AS CHAR), ?) != ?",
+        $childLocQuery->whereRaw('RIGHT(CAST(location_id AS CHAR), ?) != ?',
             [strlen($childSuffix['not_suffix']), $childSuffix['not_suffix']]);
 
         $candidateIds = $childLocQuery->pluck('location_id')->toArray();
@@ -524,8 +537,8 @@ class TemplateController extends Controller
             ->select('location_id', 'nama_wilayah')
             ->orderBy('nama_wilayah')
             ->get()
-            ->map(fn($l) => [
-                'location_id'  => (int) $l->location_id,
+            ->map(fn ($l) => [
+                'location_id' => (int) $l->location_id,
                 'nama_wilayah' => $l->nama_wilayah,
                 'has_children' => $this->hasChildrenWithData($l->location_id, $metadataId),
             ]);
@@ -565,7 +578,7 @@ class TemplateController extends Controller
         $q = $request->input('q', '');
 
         $query = Location::query()
-            ->where('location_id', 'like', $prefix . '%')
+            ->where('location_id', 'like', $prefix.'%')
             ->whereRaw("RIGHT(CAST(location_id AS CHAR), 6) = '000000'")
             ->whereRaw("RIGHT(CAST(location_id AS CHAR), 8) != '00000000'")
             ->orderBy('nama_wilayah');
@@ -591,7 +604,7 @@ class TemplateController extends Controller
         $q = $request->input('q', '');
 
         $query = Location::query()
-            ->where('location_id', 'like', $prefix . '%')
+            ->where('location_id', 'like', $prefix.'%')
             ->whereRaw("RIGHT(CAST(location_id AS CHAR), 4) = '0000'")
             ->whereRaw("RIGHT(CAST(location_id AS CHAR), 6) != '000000'")
             ->orderBy('nama_wilayah');
@@ -617,7 +630,7 @@ class TemplateController extends Controller
         $q = $request->input('q', '');
 
         $query = Location::query()
-            ->where('location_id', 'like', $prefix . '%')
+            ->where('location_id', 'like', $prefix.'%')
             ->whereRaw("RIGHT(CAST(location_id AS CHAR), 4) != '0000'")
             ->orderBy('nama_wilayah');
 
@@ -638,19 +651,19 @@ class TemplateController extends Controller
     public function store(Request $request)
     {
         $request->validate([
-            'nama_tampilan'          => 'required|string|max:100',
-            'jenis_template'         => 'required|in:metadata,klasifikasi,wilayah',
-            'metadata_ids'           => 'required|array|min:1',
-            'metadata_ids.*'         => 'integer|exists:metadata,metadata_id',
+            'nama_tampilan' => 'required|string|max:100',
+            'jenis_template' => 'required|in:metadata,klasifikasi,wilayah',
+            'metadata_ids' => 'required|array|min:1',
+            'metadata_ids.*' => 'integer|exists:metadata,metadata_id',
             // location_ids lama (flat) – masih diterima untuk backward compat
-            'location_ids'           => 'nullable|array',
-            'location_ids.*'         => 'integer|exists:location,location_id',
+            'location_ids' => 'nullable|array',
+            'location_ids.*' => 'integer|exists:location,location_id',
             // per-metadata location map (JSON string)
-            'metadata_location_ids'  => 'nullable|string',
-            'urutan_by'              => 'nullable|array',
-            'urutan_by.*'            => 'in:klasifikasi,wilayah',
+            'metadata_location_ids' => 'nullable|string',
+            'urutan_by' => 'nullable|array',
+            'urutan_by.*' => 'in:klasifikasi,wilayah',
         ]);
-    
+
         // Decode peta lokasi per metadata (JSON string → array assoc)
         $metaLocMap = [];
         if ($request->filled('metadata_location_ids')) {
@@ -659,32 +672,32 @@ class TemplateController extends Controller
                 $metaLocMap = $decoded;
             }
         }
-    
+
         // Fallback: kalau tidak ada metadata_location_ids tapi ada location_ids flat,
         // terapkan lokasi yang sama ke semua metadata (backward compat).
         $flatLocationIds = $request->input('location_ids', []);
-    
+
         // Jika tidak login → kembalikan data untuk disimpan di localStorage
-        if (!Auth::check()) {
+        if (! Auth::check()) {
             $templateData = [
-                'nama_tampilan'         => $request->nama_tampilan,
-                'jenis_template'        => $request->jenis_template,
-                'metadata_ids'          => $request->metadata_ids,
+                'nama_tampilan' => $request->nama_tampilan,
+                'jenis_template' => $request->jenis_template,
+                'metadata_ids' => $request->metadata_ids,
                 'metadata_location_ids' => $metaLocMap ?: null,
-                'location_ids'          => $flatLocationIds,
-                'urutan_by'             => $request->input('urutan_by', []),
-                'created_at'            => now()->toIso8601String(),
+                'location_ids' => $flatLocationIds,
+                'urutan_by' => $request->input('urutan_by', []),
+                'created_at' => now()->toIso8601String(),
             ];
-    
+
             return response()->json([
-                'success'       => true,
-                'storage'       => 'local',
-                'message'       => "Template \"{$request->nama_tampilan}\" disimpan di browser Anda.",
+                'success' => true,
+                'storage' => 'local',
+                'message' => "Template \"{$request->nama_tampilan}\" disimpan di browser Anda.",
                 'template_data' => $templateData,
-                'redirect'      => route('data.index'),
+                'redirect' => route('data.index'),
             ]);
         }
-    
+
         $limitsService = app(SubscriptionLimitsService::class);
         if (! $limitsService->canCreateTemplate(Auth::user())) {
             $maxTemplates = $limitsService->getMaxTemplates(Auth::user());
@@ -701,51 +714,51 @@ class TemplateController extends Controller
         }
 
         // User login → simpan ke DB
-        $urutanBy  = $request->input('urutan_by', []);
+        $urutanBy = $request->input('urutan_by', []);
         $urutanStr = count($urutanBy) === 2 ? 'keduanya' : ($urutanBy[0] ?? null);
-    
+
         $filterParams = array_filter([
             'jenis_template' => $request->jenis_template,
-            'urutan_by'      => $urutanStr,
-            'klasifikasi'    => $request->input('klasifikasi', null),
-        ], fn($v) => $v !== null && $v !== [] && $v !== '');
-    
+            'urutan_by' => $urutanStr,
+            'klasifikasi' => $request->input('klasifikasi', null),
+        ], fn ($v) => $v !== null && $v !== [] && $v !== '');
+
         $tampilan = Tampilan::create([
             'nama_tampilan' => $request->nama_tampilan,
-            'user_id'       => Auth::user()->user_id,
+            'user_id' => Auth::user()->user_id,
             'filter_params' => $filterParams ?: null,
         ]);
-    
+
         // Simpan isi template — satu baris per metadata, beserta location_ids-nya
         foreach ($request->metadata_ids as $metadataId) {
             // Prioritas: per-metadata map → flat location_ids → null
-            if (!empty($metaLocMap) && array_key_exists((string) $metadataId, $metaLocMap)) {
+            if (! empty($metaLocMap) && array_key_exists((string) $metadataId, $metaLocMap)) {
                 $locIds = array_map('intval', (array) $metaLocMap[(string) $metadataId]);
                 $locIds = array_filter($locIds); // buang 0/null
                 $locIds = array_values($locIds);
-            } elseif (!empty($flatLocationIds)) {
+            } elseif (! empty($flatLocationIds)) {
                 $locIds = array_map('intval', $flatLocationIds);
             } else {
                 $locIds = [];
             }
-    
+
             IsiTampilan::create([
-                'tampilan_id'  => $tampilan->tampilan_id,
-                'metadata_id'  => $metadataId,
-                'location_ids' => !empty($locIds) ? $locIds : null,
+                'tampilan_id' => $tampilan->tampilan_id,
+                'metadata_id' => $metadataId,
+                'location_ids' => ! empty($locIds) ? $locIds : null,
             ]);
         }
-    
+
         if ($request->wantsJson()) {
             return response()->json([
-                'success'     => true,
-                'storage'     => 'database',
-                'message'     => "Template \"{$request->nama_tampilan}\" berhasil disimpan.",
+                'success' => true,
+                'storage' => 'database',
+                'message' => "Template \"{$request->nama_tampilan}\" berhasil disimpan.",
                 'tampilan_id' => $tampilan->tampilan_id,
-                'redirect'    => route('data.index', ['template_id' => $tampilan->tampilan_id]),
+                'redirect' => route('data.index', ['template_id' => $tampilan->tampilan_id]),
             ]);
         }
-    
+
         return redirect()
             ->route('data.index', ['template_id' => $tampilan->tampilan_id])
             ->with('success', "Template \"{$request->nama_tampilan}\" berhasil disimpan.");
@@ -798,7 +811,7 @@ class TemplateController extends Controller
             if (request()->expectsJson()) {
                 abort(response()->json([
                     'success' => false,
-                    'locked'  => true,
+                    'locked' => true,
                     'message' => 'Template ini terkunci karena melebihi kuota paket Anda. Berlangganan untuk membuka kembali.',
                 ], 403));
             }
@@ -811,9 +824,9 @@ class TemplateController extends Controller
     {
         $request->validate([
             'tampilan_id' => 'required|integer|exists:tampilan,tampilan_id',
-            'frekuensi'   => 'required|string|in:10tahunan,5tahunan,tahunan,semesteran,kuartal,bulanan',
+            'frekuensi' => 'required|string|in:10tahunan,5tahunan,tahunan,semesteran,kuartal,bulanan',
         ]);
-    
+
         // ── 1. Ambil tampilan (tanpa filter user_id untuk robustness,
         //       sudah dilindungi middleware IsLogin) ────────────────
         $tampilan = Tampilan::where('tampilan_id', $request->tampilan_id)
@@ -821,34 +834,34 @@ class TemplateController extends Controller
             ->firstOrFail();
 
         $this->guardLockedTemplate($tampilan);
-    
+
         $metadataIds = IsiTampilan::where('tampilan_id', $tampilan->tampilan_id)
             ->pluck('metadata_id')
             ->toArray();
-    
+
         if (empty($metadataIds)) {
             return response()->json(['years' => [], 'periods' => []]);
         }
-    
-        $fp          = $tampilan->filter_params ?? [];
-        $locationIds = !empty($fp['location_ids'])
+
+        $fp = $tampilan->filter_params ?? [];
+        $locationIds = ! empty($fp['location_ids'])
             ? array_map('intval', $fp['location_ids'])
             : [];
-    
+
         // ── 2. Map frekuensi UI → nilai di kolom frekuensi_penerbitan ──
         // PENTING: sesuaikan dengan nilai aktual di tabel metadata Anda!
         // Cek dengan: SELECT DISTINCT frekuensi_penerbitan FROM metadata;
         $frekuensiDbMap = [
-            '10tahunan'  => ['dekade'],
-            '5tahunan'   => ['dekade'],
-            'tahunan'    => ['tahunan'],
+            '10tahunan' => ['dekade'],
+            '5tahunan' => ['dekade'],
+            'tahunan' => ['tahunan'],
             'semesteran' => ['semester', 'semesteran'],   // toleransi variasi nilai DB
-            'kuartal'    => ['kuartal'],
-            'bulanan'    => ['bulanan'],
+            'kuartal' => ['kuartal'],
+            'bulanan' => ['bulanan'],
         ];
-    
+
         $frekuensiDbValues = $frekuensiDbMap[$request->frekuensi] ?? [];
-    
+
         // ── 3. Metadata yang sesuai frekuensi ─────────────────────
         $relevantMetadataIds = Metadata::whereIn('metadata_id', $metadataIds)
             ->where('status', Metadata::STATUS_ACTIVE)
@@ -860,97 +873,97 @@ class TemplateController extends Controller
             })
             ->pluck('metadata_id')
             ->toArray();
-    
+
         // ── DEBUG: jika masih kosong, kembalikan semua metadata tanpa filter frekuensi
         //    (uncomment baris berikut sementara untuk diagnosa)
         // if (empty($relevantMetadataIds)) {
         //     $relevantMetadataIds = $metadataIds;
         // }
-    
+
         if (empty($relevantMetadataIds)) {
             return response()->json([
-                'years'   => [],
+                'years' => [],
                 'periods' => [],
-                '_debug'  => [
+                '_debug' => [
                     'metadata_ids_in_template' => $metadataIds,
-                    'frekuensi_requested'      => $request->frekuensi,
-                    'frekuensi_db_values'      => $frekuensiDbValues,
-                    'message'                  => 'Tidak ada metadata dalam template yang cocok dengan frekuensi ini.',
+                    'frekuensi_requested' => $request->frekuensi,
+                    'frekuensi_db_values' => $frekuensiDbValues,
+                    'message' => 'Tidak ada metadata dalam template yang cocok dengan frekuensi ini.',
                 ],
             ]);
         }
-    
+
         // ── 4. Ambil time_id dari data yang tersedia ───────────────
         $dataQuery = Data::whereIn('metadata_id', $relevantMetadataIds)
             ->where('status', Data::STATUS_AVAILABLE);
-    
-        if (!empty($locationIds)) {
+
+        if (! empty($locationIds)) {
             $dataQuery->whereIn('location_id', $locationIds);
         }
-    
+
         $timeIds = $dataQuery->distinct()->pluck('time_id')->toArray();
-    
+
         if (empty($timeIds)) {
             return response()->json([
-                'years'   => [],
+                'years' => [],
                 'periods' => [],
-                '_debug'  => [
+                '_debug' => [
                     'relevant_metadata_ids' => $relevantMetadataIds,
-                    'location_ids'          => $locationIds,
-                    'message'               => 'Metadata ditemukan tapi tidak ada data tersedia untuk kombinasi ini.',
+                    'location_ids' => $locationIds,
+                    'message' => 'Metadata ditemukan tapi tidak ada data tersedia untuk kombinasi ini.',
                 ],
             ]);
         }
-    
+
         // ── 5. Bangun daftar tahun & periode dari tabel waktu ────────
         $times = \App\Models\Waktu::whereIn('time_id', $timeIds)->get();
-    
+
         $years = $times->pluck('year')
-            ->filter(fn($v) => $v !== null && $v > 0)
+            ->filter(fn ($v) => $v !== null && $v > 0)
             ->unique()
             ->sort()
             ->values()
             ->toArray();
-    
+
         $periods = collect();
-    
+
         switch ($request->frekuensi) {
             case '10tahunan':
             case '5tahunan':
                 // Gunakan kolom decade jika ada, fallback ke year
-                $raw = $times->pluck('decade')->filter(fn($v) => $v !== null && $v > 0);
+                $raw = $times->pluck('decade')->filter(fn ($v) => $v !== null && $v > 0);
                 $periods = $raw->count()
                     ? $raw->unique()->sort()->values()
                     : collect($years);
                 break;
-    
+
             case 'semesteran':
                 $periods = $times->pluck('semester')
-                    ->filter(fn($v) => $v !== null && $v > 0)
+                    ->filter(fn ($v) => $v !== null && $v > 0)
                     ->unique()->sort()->values();
                 break;
-    
+
             case 'kuartal':
                 $periods = $times->pluck('quarter')
-                    ->filter(fn($v) => $v !== null && $v > 0)
+                    ->filter(fn ($v) => $v !== null && $v > 0)
                     ->unique()->sort()->values();
                 break;
-    
+
             case 'bulanan':
                 $periods = $times->pluck('month')
-                    ->filter(fn($v) => $v !== null && $v > 0)
+                    ->filter(fn ($v) => $v !== null && $v > 0)
                     ->unique()->sort()->values();
                 break;
-    
+
             case 'tahunan':
             default:
                 // Untuk tahunan, periods = years (period_from/to pakai tahun langsung)
                 $periods = collect($years);
                 break;
         }
-    
+
         return response()->json([
-            'years'   => $years,
+            'years' => $years,
             'periods' => $periods->toArray(),
         ]);
     }
@@ -980,22 +993,22 @@ class TemplateController extends Controller
 
         if (empty($metadataIds)) {
             return response()->json([
-                '10tahunan'  => 0,
-                'tahunan'    => 0,
+                '10tahunan' => 0,
+                'tahunan' => 0,
                 'semesteran' => 0,
-                'kuartal'    => 0,
-                'bulanan'    => 0,
-                'custom'     => 0,
+                'kuartal' => 0,
+                'bulanan' => 0,
+                'custom' => 0,
             ]);
         }
 
         // Map: frekuensi UI → nilai di kolom frekuensi_penerbitan DB
         $frekuensiDbMap = [
-            '10tahunan'  => ['dekade'],
-            'tahunan'    => ['tahunan'],
+            '10tahunan' => ['dekade'],
+            'tahunan' => ['tahunan'],
             'semesteran' => ['semester', 'semesteran'],
-            'kuartal'    => ['kuartal'],
-            'bulanan'    => ['bulanan'],
+            'kuartal' => ['kuartal'],
+            'bulanan' => ['bulanan'],
         ];
 
         $counts = [];
@@ -1015,6 +1028,7 @@ class TemplateController extends Controller
 
             if (empty($relevantIds)) {
                 $counts[$uiFreq] = 0;
+
                 continue;
             }
 
@@ -1031,7 +1045,7 @@ class TemplateController extends Controller
 
         return response()->json($counts);
     }
-    
+
     /**
      * AJAX — ambil data tabel pivot berdasarkan template + filter waktu
      * POST /template-tampilan/table-data
@@ -1041,31 +1055,31 @@ class TemplateController extends Controller
     {
         $request->validate([
             'tampilan_id' => 'required|integer|exists:tampilan,tampilan_id',
-            'frekuensi'   => 'required|string|in:10tahunan,5tahunan,tahunan,semesteran,kuartal,bulanan',
-            'year_from'   => 'nullable|integer|min:1900|max:2100',
-            'year_to'     => 'nullable|integer|min:1900|max:2100',
+            'frekuensi' => 'required|string|in:10tahunan,5tahunan,tahunan,semesteran,kuartal,bulanan',
+            'year_from' => 'nullable|integer|min:1900|max:2100',
+            'year_to' => 'nullable|integer|min:1900|max:2100',
             'period_from' => 'nullable|integer',
-            'period_to'   => 'nullable|integer',
-            'page'        => 'nullable|integer|min:1',
+            'period_to' => 'nullable|integer',
+            'page' => 'nullable|integer|min:1',
         ]);
-    
+
         $tampilan = Tampilan::where('tampilan_id', $request->tampilan_id)
             ->where('user_id', Auth::user()->user_id)
             ->firstOrFail();
 
         $this->guardLockedTemplate($tampilan);
-    
+
         // Load isi tampilan beserta location_ids per metadata
         $isiList = IsiTampilan::where('tampilan_id', $tampilan->tampilan_id)->get();
-    
+
         if ($isiList->isEmpty()) {
             return response()->json([
                 'success' => false,
                 'message' => 'Tidak ada metadata dalam template ini.',
-                'rows'    => [], 'columns' => [], 'total' => 0,
+                'rows' => [], 'columns' => [], 'total' => 0,
             ]);
         }
-    
+
         // Map: metadata_id → location_ids (array int | null)
         $metaLocationMap = [];
         foreach ($isiList as $isi) {
@@ -1073,42 +1087,42 @@ class TemplateController extends Controller
                 ? array_map('intval', $isi->location_ids)
                 : [];
         }
-    
+
         $metadataIds = array_keys($metaLocationMap);
-    
+
         $metadataList = Metadata::whereIn('metadata_id', $metadataIds)
             ->where('status', 2)
             ->orderBy('nama')
             ->with('klasifikasi')->get(['metadata_id', 'nama', 'klasifikasi_id', 'satuan_data', 'frekuensi_penerbitan']);
-    
+
         if ($metadataList->isEmpty()) {
             return response()->json([
                 'success' => false,
                 'message' => 'Tidak ada metadata aktif dalam template ini.',
-                'rows'    => [], 'columns' => [], 'total' => 0,
+                'rows' => [], 'columns' => [], 'total' => 0,
             ]);
         }
-    
+
         // ── Bangun kolom waktu ────────────────────────────────
         $columns = $this->buildColumns($request->frekuensi, $request);
-    
+
         if (empty($columns)) {
             return response()->json([
                 'success' => false,
                 'message' => 'Tidak ada kolom periode pada rentang yang dipilih.',
-                'rows'    => [], 'columns' => [], 'total' => 0,
+                'rows' => [], 'columns' => [], 'total' => 0,
             ]);
         }
-    
-        $timeIdMap  = $this->resolveTimeIds($columns, $request->frekuensi);
+
+        $timeIdMap = $this->resolveTimeIds($columns, $request->frekuensi);
         $allTimeIds = array_values(array_filter(array_column($timeIdMap, 'time_id')));
-    
+
         // ── Semua location_id unik di seluruh template (keep 0 for Indonesia)
         $allLocationIds = array_unique(array_merge(...array_values($metaLocationMap)));
-        $allLocationIds = array_values(array_filter($allLocationIds, fn($v) => $v !== null && $v !== ''));
-    
+        $allLocationIds = array_values(array_filter($allLocationIds, fn ($v) => $v !== null && $v !== ''));
+
         $locationMap = Location::pluck('nama_wilayah', 'location_id');
-    
+
         // ── Query data — ambil semua sekaligus ────────────────
         $dataQuery = Data::with([
             'produsen:produsen_id,nama_produsen',
@@ -1116,12 +1130,12 @@ class TemplateController extends Controller
         ])
             ->whereIn('metadata_id', $metadataIds)
             ->where('status', Data::STATUS_AVAILABLE);
-    
-        if (!empty($allTimeIds)) {
+
+        if (! empty($allTimeIds)) {
             $dataQuery->whereIn('time_id', $allTimeIds);
         }
-    
-        if (!empty($allLocationIds)) {
+
+        if (! empty($allLocationIds)) {
             $dataQuery->whereIn('location_id', $allLocationIds);
         }
 
@@ -1133,70 +1147,69 @@ class TemplateController extends Controller
             'id', 'metadata_id', 'location_id', 'time_id', 'number_value',
             'produsen_id', 'rujukan_id', 'date_inputed',
         ]);
-    
+
         // Index: [metadata_id][location_id][time_id] = value
-        $dataIndex    = [];
+        $dataIndex = [];
         $produsenIndex = [];
         $sumberRujukanIndex = [];
-    
-        
+
         foreach ($allData as $d) {
             // Karena $allData sudah di-orderByDesc('date_inputed'), kita ingin
             // "first-wins" — baris terbaru harus tetap dipakai jika ada bentrokan.
-            if (!isset($dataIndex[$d->metadata_id][$d->location_id][$d->time_id])) {
+            if (! isset($dataIndex[$d->metadata_id][$d->location_id][$d->time_id])) {
                 $dataIndex[$d->metadata_id][$d->location_id][$d->time_id] = $d->number_value;
             }
 
             $namaProdusen = $d->produsen?->nama_produsen;
-            if ($namaProdusen && !isset($produsenIndex[$d->metadata_id][$d->location_id][$d->time_id])) {
+            if ($namaProdusen && ! isset($produsenIndex[$d->metadata_id][$d->location_id][$d->time_id])) {
                 $produsenIndex[$d->metadata_id][$d->location_id][$d->time_id] = $namaProdusen;
             }
             $namaRujukan = $d->rujukan?->nama_rujukan;
-            if ($namaRujukan && !isset($sumberRujukanIndex[$d->metadata_id][$d->location_id][$d->time_id])) {
+            if ($namaRujukan && ! isset($sumberRujukanIndex[$d->metadata_id][$d->location_id][$d->time_id])) {
                 $sumberRujukanIndex[$d->metadata_id][$d->location_id][$d->time_id] = $namaRujukan;
             }
         }
-    
+
         // ── Build flat rows — per metadata × lokasi yang dipilih ──
         $rows = [];
-    
+
         foreach ($metadataList as $m) {
-            $mId    = $m->metadata_id;
+            $mId = $m->metadata_id;
             $locIds = $metaLocationMap[$mId] ?? [];
-    
+
             if (empty($locIds)) {
                 // Tidak ada filter lokasi → 1 baris "Semua Wilayah"
                 $locsToShow = [null];
             } else {
                 $locsToShow = $locIds;
             }
-    
+
             foreach ($locsToShow as $locId) {
-                $locNama     = $locId ? ($locationMap[$locId] ?? 'Tidak diketahui') : 'Semua Wilayah';
+                $locNama = $locId ? ($locationMap[$locId] ?? 'Tidak diketahui') : 'Semua Wilayah';
                 $lokasiLevel = $locId ? $this->detectLokasiLevel((string) $locId) : 0;
-    
+
                 // Nilai per kolom
                 $values = [];
                 foreach ($columns as $col) {
-                $timeId = $timeIdMap[$col['label']]['time_id'] ?? null;
-                
-                // SEBELUM (bug): ($timeId && $locId) → null kalau locId null
-                // SESUDAH (fix): cek timeId saja, locId null berarti "Semua Wilayah"
-                if ($timeId === null) {
-                    $values[$col['label']] = null;
-                } elseif ($locId !== null) {
-                    $values[$col['label']] = $dataIndex[$mId][$locId][$timeId] ?? null;
-                } else {
-                    // locId null = "Semua Wilayah", ambil nilai pertama yang ada
-                    $values[$col['label']] = isset($dataIndex[$mId])
-                        ? collect($dataIndex[$mId])
-                            ->map(fn($times) => $times[$timeId] ?? null)
-                            ->filter(fn($v) => $v !== null)
-                            ->first()
-                        : null;
+                    $timeId = $timeIdMap[$col['label']]['time_id'] ?? null;
+
+                    // SEBELUM (bug): ($timeId && $locId) → null kalau locId null
+                    // SESUDAH (fix): cek timeId saja, locId null berarti "Semua Wilayah"
+                    if ($timeId === null) {
+                        $values[$col['label']] = null;
+                    } elseif ($locId !== null) {
+                        $values[$col['label']] = $dataIndex[$mId][$locId][$timeId] ?? null;
+                    } else {
+                        // locId null = "Semua Wilayah", ambil nilai pertama yang ada
+                        $values[$col['label']] = isset($dataIndex[$mId])
+                            ? collect($dataIndex[$mId])
+                                ->map(fn ($times) => $times[$timeId] ?? null)
+                                ->filter(fn ($v) => $v !== null)
+                                ->first()
+                            : null;
+                    }
                 }
-            }
-    
+
                 // Sumber — pilih produsen yang relevan.
                 $sumberProdusen = '-';
                 if ($locId && isset($produsenIndex[$mId][$locId])) {
@@ -1206,7 +1219,7 @@ class TemplateController extends Controller
                     // Untuk 'Semua Wilayah' (locId null) — ambil produsen pertama dari
                     // semua lokasi, mempertahankan ordering dari produsenIndex
                     $sumberProdusen = collect($produsenIndex[$mId])
-                        ->map(fn($times) => collect($times)->filter()->first())
+                        ->map(fn ($times) => collect($times)->filter()->first())
                         ->filter()
                         ->first() ?? '-';
                 }
@@ -1216,41 +1229,41 @@ class TemplateController extends Controller
                     $sumberRujukan = collect($sumberRujukanIndex[$mId][$locId])->filter()->first() ?? '-';
                 } elseif (isset($sumberRujukanIndex[$mId])) {
                     $sumberRujukan = collect($sumberRujukanIndex[$mId])
-                        ->map(fn($times) => collect($times)->filter()->first())
+                        ->map(fn ($times) => collect($times)->filter()->first())
                         ->filter()
                         ->first() ?? '-';
                 }
-    
+
                 $rows[] = [
-                    'metadata_id'  => $mId,
-                    'nama'         => $m->nama,
-                    'lokasi'       => $locNama,
-                    'klasifikasi'  => $m->klasifikasi?->nama_klasifikasi,
-                    'satuan'       => $m->satuan_data,
-                    'location_id'  => $locId,
+                    'metadata_id' => $mId,
+                    'nama' => $m->nama,
+                    'lokasi' => $locNama,
+                    'klasifikasi' => $m->klasifikasi?->nama_klasifikasi,
+                    'satuan' => $m->satuan_data,
+                    'location_id' => $locId,
                     'lokasi_level' => $lokasiLevel,
-                    'sumber'       => $sumberProdusen,
+                    'sumber' => $sumberProdusen,
                     'sumber_rujukan' => $sumberRujukan,
-                    'values'       => $values,
+                    'values' => $values,
                 ];
             }
         }
-    
+
         // ── Paginate ──────────────────────────────────────────
         $perPage = 20;
-        $page    = max(1, (int) ($request->page ?? 1));
-        $total   = count($rows);
-        $paged   = array_slice($rows, ($page - 1) * $perPage, $perPage);
-    
+        $page = max(1, (int) ($request->page ?? 1));
+        $total = count($rows);
+        $paged = array_slice($rows, ($page - 1) * $perPage, $perPage);
+
         return response()->json([
-            'success'      => true,
-            'columns'      => $columns,
-            'rows'         => $paged,
-            'total'        => $total,
-            'per_page'     => $perPage,
+            'success' => true,
+            'columns' => $columns,
+            'rows' => $paged,
+            'total' => $total,
+            'per_page' => $perPage,
             'current_page' => $page,
-            'last_page'    => (int) ceil($total / max($perPage, 1)),
-            'frekuensi'    => $request->frekuensi,
+            'last_page' => (int) ceil($total / max($perPage, 1)),
+            'frekuensi' => $request->frekuensi,
         ]);
     }
 
@@ -1263,7 +1276,7 @@ class TemplateController extends Controller
     public function getFreqCountsGuest(Request $request)
     {
         $request->validate([
-            'metadata_ids'   => 'required|array|min:1',
+            'metadata_ids' => 'required|array|min:1',
             'metadata_ids.*' => 'integer|exists:metadata,metadata_id',
             'metadata_location_ids' => 'nullable|string',
         ]);
@@ -1281,19 +1294,19 @@ class TemplateController extends Controller
         // Kumpulkan semua location_ids yang relevan
         $allLocationIds = [];
         foreach ($metadataIds as $mId) {
-            $locs = $metaLocMap[(string)$mId] ?? [];
+            $locs = $metaLocMap[(string) $mId] ?? [];
             foreach ($locs as $lid) {
-                $allLocationIds[] = (int)$lid;
+                $allLocationIds[] = (int) $lid;
             }
         }
         $allLocationIds = array_unique(array_filter($allLocationIds));
 
         $frekuensiDbMap = [
-            '10tahunan'  => ['dekade'],
-            'tahunan'    => ['tahunan'],
+            '10tahunan' => ['dekade'],
+            'tahunan' => ['tahunan'],
             'semesteran' => ['semester', 'semesteran'],
-            'kuartal'    => ['kuartal'],
-            'bulanan'    => ['bulanan'],
+            'kuartal' => ['kuartal'],
+            'bulanan' => ['bulanan'],
         ];
 
         $counts = [];
@@ -1312,13 +1325,14 @@ class TemplateController extends Controller
 
             if (empty($relevantIds)) {
                 $counts[$uiFreq] = 0;
+
                 continue;
             }
 
             $dataQuery = Data::whereIn('metadata_id', $relevantIds)
                 ->where('status', Data::STATUS_AVAILABLE);
 
-            if (!empty($allLocationIds)) {
+            if (! empty($allLocationIds)) {
                 $dataQuery->whereIn('location_id', $allLocationIds);
             }
 
@@ -1339,15 +1353,15 @@ class TemplateController extends Controller
     public function fetchTableDataGuest(Request $request)
     {
         $request->validate([
-            'metadata_ids'          => 'required|array|min:1',
-            'metadata_ids.*'        => 'integer|exists:metadata,metadata_id',
+            'metadata_ids' => 'required|array|min:1',
+            'metadata_ids.*' => 'integer|exists:metadata,metadata_id',
             'metadata_location_ids' => 'nullable|string',
-            'frekuensi'             => 'required|string|in:10tahunan,5tahunan,tahunan,semesteran,kuartal,bulanan',
-            'year_from'             => 'nullable|integer|min:1900|max:2100',
-            'year_to'               => 'nullable|integer|min:1900|max:2100',
-            'period_from'           => 'nullable|integer',
-            'period_to'             => 'nullable|integer',
-            'page'                  => 'nullable|integer|min:1',
+            'frekuensi' => 'required|string|in:10tahunan,5tahunan,tahunan,semesteran,kuartal,bulanan',
+            'year_from' => 'nullable|integer|min:1900|max:2100',
+            'year_to' => 'nullable|integer|min:1900|max:2100',
+            'period_from' => 'nullable|integer',
+            'period_to' => 'nullable|integer',
+            'page' => 'nullable|integer|min:1',
         ]);
 
         // Decode metadata_location_ids
@@ -1385,19 +1399,19 @@ class TemplateController extends Controller
             ]);
         }
 
-        $timeIdMap  = $this->resolveTimeIds($columns, $request->frekuensi);
+        $timeIdMap = $this->resolveTimeIds($columns, $request->frekuensi);
         $allTimeIds = array_values(array_filter(array_column($timeIdMap, 'time_id')));
 
         // Kumpulkan semua location_ids unik (keep 0 for Indonesia)
         $allLocationIds = [];
         foreach ($metadataIds as $mId) {
-            $locs = $metaLocMap[(string)$mId] ?? [];
+            $locs = $metaLocMap[(string) $mId] ?? [];
             foreach ($locs as $lid) {
-                $allLocationIds[] = (int)$lid;
+                $allLocationIds[] = (int) $lid;
             }
         }
         $allLocationIds = array_values(array_unique($allLocationIds));
-        $allLocationIds = array_values(array_filter($allLocationIds, fn($v) => $v !== null && $v !== ''));
+        $allLocationIds = array_values(array_filter($allLocationIds, fn ($v) => $v !== null && $v !== ''));
 
         $locationMap = Location::pluck('nama_wilayah', 'location_id');
 
@@ -1408,10 +1422,10 @@ class TemplateController extends Controller
             ->whereIn('metadata_id', $metadataIds)
             ->where('status', Data::STATUS_AVAILABLE);
 
-        if (!empty($allTimeIds)) {
+        if (! empty($allTimeIds)) {
             $dataQuery->whereIn('time_id', $allTimeIds);
         }
-        if (!empty($allLocationIds)) {
+        if (! empty($allLocationIds)) {
             $dataQuery->whereIn('location_id', $allLocationIds);
         }
 
@@ -1423,21 +1437,21 @@ class TemplateController extends Controller
             'produsen_id', 'rujukan_id', 'date_inputed',
         ]);
 
-        $dataIndex    = [];
+        $dataIndex = [];
         $produsenIndex = [];
         $sumberRujukanIndex = [];
 
         foreach ($allData as $d) {
-            if (!isset($dataIndex[$d->metadata_id][$d->location_id][$d->time_id])) {
+            if (! isset($dataIndex[$d->metadata_id][$d->location_id][$d->time_id])) {
                 $dataIndex[$d->metadata_id][$d->location_id][$d->time_id] = $d->number_value;
             }
 
             $namaProdusen = $d->produsen?->nama_produsen;
-            if ($namaProdusen && !isset($produsenIndex[$d->metadata_id][$d->location_id][$d->time_id])) {
+            if ($namaProdusen && ! isset($produsenIndex[$d->metadata_id][$d->location_id][$d->time_id])) {
                 $produsenIndex[$d->metadata_id][$d->location_id][$d->time_id] = $namaProdusen;
             }
             $namaRujukan = $d->rujukan?->nama_rujukan;
-            if ($namaRujukan && !isset($sumberRujukanIndex[$d->metadata_id][$d->location_id][$d->time_id])) {
+            if ($namaRujukan && ! isset($sumberRujukanIndex[$d->metadata_id][$d->location_id][$d->time_id])) {
                 $sumberRujukanIndex[$d->metadata_id][$d->location_id][$d->time_id] = $namaRujukan;
             }
         }
@@ -1445,14 +1459,14 @@ class TemplateController extends Controller
         $rows = [];
 
         foreach ($metadataList as $m) {
-            $mId    = $m->metadata_id;
-            $locIds = array_map('intval', $metaLocMap[(string)$mId] ?? []);
+            $mId = $m->metadata_id;
+            $locIds = array_map('intval', $metaLocMap[(string) $mId] ?? []);
 
             $locsToShow = empty($locIds) ? [null] : $locIds;
 
             foreach ($locsToShow as $locId) {
-                $locNama     = $locId ? ($locationMap[$locId] ?? 'Tidak diketahui') : 'Semua Wilayah';
-                $lokasiLevel = $locId ? $this->detectLokasiLevel((string)$locId) : 0;
+                $locNama = $locId ? ($locationMap[$locId] ?? 'Tidak diketahui') : 'Semua Wilayah';
+                $lokasiLevel = $locId ? $this->detectLokasiLevel((string) $locId) : 0;
 
                 $values = [];
                 foreach ($columns as $col) {
@@ -1464,8 +1478,8 @@ class TemplateController extends Controller
                     } else {
                         $values[$col['label']] = isset($dataIndex[$mId])
                             ? collect($dataIndex[$mId])
-                                ->map(fn($times) => $times[$timeId] ?? null)
-                                ->filter(fn($v) => $v !== null)
+                                ->map(fn ($times) => $times[$timeId] ?? null)
+                                ->filter(fn ($v) => $v !== null)
                                 ->first()
                             : null;
                     }
@@ -1476,7 +1490,7 @@ class TemplateController extends Controller
                     $sumberProdusen = collect($produsenIndex[$mId][$locId])->filter()->first() ?? '-';
                 } elseif (isset($produsenIndex[$mId])) {
                     $sumberProdusen = collect($produsenIndex[$mId])
-                        ->map(fn($times) => collect($times)->filter()->first())
+                        ->map(fn ($times) => collect($times)->filter()->first())
                         ->filter()
                         ->first() ?? '-';
                 }
@@ -1486,40 +1500,40 @@ class TemplateController extends Controller
                     $sumberRujukan = collect($sumberRujukanIndex[$mId][$locId])->filter()->first() ?? '-';
                 } elseif (isset($sumberRujukanIndex[$mId])) {
                     $sumberRujukan = collect($sumberRujukanIndex[$mId])
-                        ->map(fn($times) => collect($times)->filter()->first())
+                        ->map(fn ($times) => collect($times)->filter()->first())
                         ->filter()
                         ->first() ?? '-';
                 }
 
                 $rows[] = [
-                    'metadata_id'  => $mId,
-                    'nama'         => $m->nama,
-                    'lokasi'       => $locNama,
-                    'klasifikasi'  => $m->klasifikasi?->nama_klasifikasi,
-                    'satuan'       => $m->satuan_data,
-                    'location_id'  => $locId,
+                    'metadata_id' => $mId,
+                    'nama' => $m->nama,
+                    'lokasi' => $locNama,
+                    'klasifikasi' => $m->klasifikasi?->nama_klasifikasi,
+                    'satuan' => $m->satuan_data,
+                    'location_id' => $locId,
                     'lokasi_level' => $lokasiLevel,
-                    'sumber'       => $sumberProdusen,
+                    'sumber' => $sumberProdusen,
                     'sumber_rujukan' => $sumberRujukan,
-                    'values'       => $values,
+                    'values' => $values,
                 ];
             }
         }
 
         $perPage = 20;
-        $page    = max(1, (int)($request->page ?? 1));
-        $total   = count($rows);
-        $paged   = array_slice($rows, ($page - 1) * $perPage, $perPage);
+        $page = max(1, (int) ($request->page ?? 1));
+        $total = count($rows);
+        $paged = array_slice($rows, ($page - 1) * $perPage, $perPage);
 
         return response()->json([
-            'success'      => true,
-            'columns'      => $columns,
-            'rows'         => $paged,
-            'total'        => $total,
-            'per_page'     => $perPage,
+            'success' => true,
+            'columns' => $columns,
+            'rows' => $paged,
+            'total' => $total,
+            'per_page' => $perPage,
             'current_page' => $page,
-            'last_page'    => (int)ceil($total / max($perPage, 1)),
-            'frekuensi'    => $request->frekuensi,
+            'last_page' => (int) ceil($total / max($perPage, 1)),
+            'frekuensi' => $request->frekuensi,
         ]);
     }
 
@@ -1532,84 +1546,84 @@ class TemplateController extends Controller
             // ── 10 Tahunan: 1 kolom per dekade ──────────────────────
             case '10tahunan':
                 $from = (int) ($request->period_from ?? $request->year_from ?? 2010);
-                $to   = (int) ($request->period_to   ?? $request->year_to   ?? 2020);
+                $to = (int) ($request->period_to ?? $request->year_to ?? 2020);
                 // Bulatkan ke kelipatan 10
                 $from = (int) floor($from / 10) * 10;
-                $to   = (int) floor($to   / 10) * 10;
+                $to = (int) floor($to / 10) * 10;
                 for ($d = $from; $d <= $to; $d += 10) {
                     $columns[] = ['label' => (string) $d, 'meta' => ['decade' => $d]];
                 }
                 break;
 
-            // ── 5 Tahunan: 1 kolom per periode 5 tahun ───────────────
+                // ── 5 Tahunan: 1 kolom per periode 5 tahun ───────────────
             case '5tahunan':
                 $from = (int) ($request->period_from ?? $request->year_from ?? 2010);
-                $to   = (int) ($request->period_to   ?? $request->year_to   ?? 2020);
+                $to = (int) ($request->period_to ?? $request->year_to ?? 2020);
                 $from = (int) floor($from / 5) * 5;
-                $to   = (int) floor($to   / 5) * 5;
+                $to = (int) floor($to / 5) * 5;
                 for ($d = $from; $d <= $to; $d += 5) {
                     $columns[] = ['label' => (string) $d, 'meta' => ['year_5' => $d]];
                 }
                 break;
 
-            // ── Tahunan: 1 kolom per tahun ───────────────────────────
+                // ── Tahunan: 1 kolom per tahun ───────────────────────────
             case 'tahunan':
                 $from = (int) ($request->period_from ?? $request->year_from ?? 2020);
-                $to   = (int) ($request->period_to   ?? $request->year_to   ?? 2021);
+                $to = (int) ($request->period_to ?? $request->year_to ?? 2021);
                 for ($y = $from; $y <= $to; $y++) {
                     $columns[] = ['label' => (string) $y, 'meta' => ['year' => $y]];
                 }
                 break;
 
-            // ── Semesteran: S1/YYYY, S2/YYYY ─────────────────────────
+                // ── Semesteran: S1/YYYY, S2/YYYY ─────────────────────────
             case 'semesteran':
-                $yFrom = (int) ($request->year_from   ?? 2021);
-                $yTo   = (int) ($request->year_to     ?? 2022);
+                $yFrom = (int) ($request->year_from ?? 2021);
+                $yTo = (int) ($request->year_to ?? 2022);
                 $pFrom = (int) ($request->period_from ?? 1);
-                $pTo   = (int) ($request->period_to   ?? 2);
+                $pTo = (int) ($request->period_to ?? 2);
                 for ($y = $yFrom; $y <= $yTo; $y++) {
                     $sStart = ($y === $yFrom) ? $pFrom : 1;
-                    $sEnd   = ($y === $yTo)   ? $pTo   : 2;
+                    $sEnd = ($y === $yTo) ? $pTo : 2;
                     for ($s = $sStart; $s <= $sEnd; $s++) {
                         $columns[] = [
                             'label' => "S{$s}/{$y}",
-                            'meta'  => ['year' => $y, 'semester' => $s],
+                            'meta' => ['year' => $y, 'semester' => $s],
                         ];
                     }
                 }
                 break;
 
-            // ── Kuartal: Q1/YYYY … Q4/YYYY ───────────────────────────
+                // ── Kuartal: Q1/YYYY … Q4/YYYY ───────────────────────────
             case 'kuartal':
-                $yFrom = (int) ($request->year_from   ?? 2021);
-                $yTo   = (int) ($request->year_to     ?? 2022);
+                $yFrom = (int) ($request->year_from ?? 2021);
+                $yTo = (int) ($request->year_to ?? 2022);
                 $pFrom = (int) ($request->period_from ?? 1);
-                $pTo   = (int) ($request->period_to   ?? 4);
+                $pTo = (int) ($request->period_to ?? 4);
                 for ($y = $yFrom; $y <= $yTo; $y++) {
                     $qStart = ($y === $yFrom) ? $pFrom : 1;
-                    $qEnd   = ($y === $yTo)   ? $pTo   : 4;
+                    $qEnd = ($y === $yTo) ? $pTo : 4;
                     for ($q = $qStart; $q <= $qEnd; $q++) {
                         $columns[] = [
                             'label' => "Q{$q}/{$y}",
-                            'meta'  => ['year' => $y, 'quarter' => $q],
+                            'meta' => ['year' => $y, 'quarter' => $q],
                         ];
                     }
                 }
                 break;
 
-            // ── Bulanan: Jan/YYYY … Des/YYYY ─────────────────────────
+                // ── Bulanan: Jan/YYYY … Des/YYYY ─────────────────────────
             case 'bulanan':
-                $yFrom = (int) ($request->year_from   ?? 2021);
-                $yTo   = (int) ($request->year_to     ?? 2022);
+                $yFrom = (int) ($request->year_from ?? 2021);
+                $yTo = (int) ($request->year_to ?? 2022);
                 $pFrom = (int) ($request->period_from ?? 1);
-                $pTo   = (int) ($request->period_to   ?? 12);
+                $pTo = (int) ($request->period_to ?? 12);
                 for ($y = $yFrom; $y <= $yTo; $y++) {
                     $mStart = ($y === $yFrom) ? $pFrom : 1;
-                    $mEnd   = ($y === $yTo)   ? $pTo   : 12;
+                    $mEnd = ($y === $yTo) ? $pTo : 12;
                     for ($mo = $mStart; $mo <= $mEnd; $mo++) {
                         $columns[] = [
-                            'label' => $this->namaBulan($mo) . "/{$y}",
-                            'meta'  => ['year' => $y, 'month' => $mo],
+                            'label' => $this->namaBulan($mo)."/{$y}",
+                            'meta' => ['year' => $y, 'month' => $mo],
                         ];
                     }
                 }
@@ -1632,38 +1646,38 @@ class TemplateController extends Controller
                 case '10tahunan':
                     // Hanya row dekade murni: year=0, semester=0, quarter=0, month=0
                     $query->where('decade', $meta['decade'])
-                        ->where('year',     0)
+                        ->where('year', 0)
                         ->where('semester', 0)
-                        ->where('quarter',  0)
-                        ->where('month',    0);
+                        ->where('quarter', 0)
+                        ->where('month', 0);
                     break;
 
                 case 'tahunan':
                     // Hanya row tahunan murni: semester=0, quarter=0, month=0
-                    $query->where('year',     $meta['year'])
+                    $query->where('year', $meta['year'])
                         ->where('semester', 0)
-                        ->where('quarter',  0)
-                        ->where('month',    0);
+                        ->where('quarter', 0)
+                        ->where('month', 0);
                     break;
 
                 case 'semesteran':
                     // Hanya row semester murni: quarter=0, month=0
-                    $query->where('year',     $meta['year'])
+                    $query->where('year', $meta['year'])
                         ->where('semester', $meta['semester'])
-                        ->where('quarter',  0)
-                        ->where('month',    0);
+                        ->where('quarter', 0)
+                        ->where('month', 0);
                     break;
 
                 case 'kuartal':
                     // Hanya row kuartal murni: month=0
-                    $query->where('year',    $meta['year'])
+                    $query->where('year', $meta['year'])
                         ->where('quarter', $meta['quarter'])
-                        ->where('month',   0);
+                        ->where('month', 0);
                     break;
 
                 case 'bulanan':
                     // Row bulanan: semua kolom terisi
-                    $query->where('year',  $meta['year'])
+                    $query->where('year', $meta['year'])
                         ->where('month', $meta['month']);
                     break;
             }
@@ -1671,7 +1685,7 @@ class TemplateController extends Controller
             $timeIds = $query->pluck('time_id')->toArray();
 
             $result[$col['label']] = [
-                'time_id'  => $timeIds[0] ?? null,
+                'time_id' => $timeIds[0] ?? null,
                 'time_ids' => $timeIds,
             ];
         }
@@ -1681,14 +1695,21 @@ class TemplateController extends Controller
 
     private function detectLokasiLevel(string $locationId): int
     {
-        if (str_ends_with($locationId, '00000000')) return 0; // Provinsi
-        if (str_ends_with($locationId, '000000'))   return 1; // Kabupaten
-        if (str_ends_with($locationId, '0000'))     return 2; // Kecamatan
+        if (str_ends_with($locationId, '00000000')) {
+            return 0;
+        } // Provinsi
+        if (str_ends_with($locationId, '000000')) {
+            return 1;
+        } // Kabupaten
+        if (str_ends_with($locationId, '0000')) {
+            return 2;
+        } // Kecamatan
+
         return 3;                                             // Desa
     }
-    
+
     // ─── Private helpers (tambahkan setelah method fetchTableData) ───────────────
-    
+
     private function buildPivotRow(
         Metadata $m,
         ?int $locationId,
@@ -1697,9 +1718,9 @@ class TemplateController extends Controller
         array $dataIndex,
         array $rujukanIndex
     ): array {
-        $locKey  = $locationId ?? 0;
-        $values  = [];
-    
+        $locKey = $locationId ?? 0;
+        $values = [];
+
         foreach ($columns as $col) {
             $values[$col['label']] = $dataIndex[$m->metadata_id][$locKey][$col['time_id']] ?? null;
         }
@@ -1712,34 +1733,34 @@ class TemplateController extends Controller
                 ->filter()
                 ->first() ?? '-';
         }
-    
+
         return [
             'metadata_id' => $m->metadata_id,
-            'nama'        => $m->nama,
+            'nama' => $m->nama,
             'klasifikasi' => $m->klasifikasi,
-            'satuan'      => $m->satuan_data,
-            'lokasi'      => $lokasiNama,
+            'satuan' => $m->satuan_data,
+            'lokasi' => $lokasiNama,
             'location_id' => $locationId,
-            'sumber'      => $rujukan,
-            'values'      => $values,
+            'sumber' => $rujukan,
+            'values' => $values,
         ];
     }
-    
+
     private function buildTimeLabel(\App\Models\Waktu $t, string $frekuensi): string
     {
         return match ($frekuensi) {
             '10tahunan', '5tahunan' => (string) ($t->decade ?? $t->year),
-            'tahunan'               => (string) $t->year,
-            'semesteran'            => "S{$t->semester}/{$t->year}",
-            'kuartal'               => "Q{$t->quarter}/{$t->year}",
-            'bulanan'               => $this->namaBulan((int) $t->month) . "/{$t->year}",
-            default                 => (string) $t->year,
+            'tahunan' => (string) $t->year,
+            'semesteran' => "S{$t->semester}/{$t->year}",
+            'kuartal' => "Q{$t->quarter}/{$t->year}",
+            'bulanan' => $this->namaBulan((int) $t->month)."/{$t->year}",
+            default => (string) $t->year,
         };
     }
-    
+
     private function namaBulan(int $bulan): string
     {
-        return ['','Jan','Feb','Mar','Apr','Mei','Jun','Jul','Agu','Sep','Okt','Nov','Des'][$bulan] ?? (string) $bulan;
+        return ['', 'Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'][$bulan] ?? (string) $bulan;
     }
     // ═══════════════════════════════════════════════════════════
     // DELETE
@@ -1760,7 +1781,7 @@ class TemplateController extends Controller
         return redirect()->route('data.index')->with('success', 'Template berhasil dihapus.');
     }
 
-     // ═══════════════════════════════════════════════════════════
+    // ═══════════════════════════════════════════════════════════
     // EDIT — halaman form edit template
     // ═══════════════════════════════════════════════════════════
     public function edit(Tampilan $tampilan)
@@ -1780,13 +1801,13 @@ class TemplateController extends Controller
             ->with('klasifikasi')
             ->orderBy('nama')
             ->get(['metadata_id', 'nama', 'klasifikasi_id', 'satuan_data', 'frekuensi_penerbitan'])
-            ->map(fn($m) => array_merge(
+            ->map(fn ($m) => array_merge(
                 $m->toArray(),
                 ['klasifikasi' => $m->klasifikasi?->nama_klasifikasi]
             ));
 
-        $fp     = $tampilan->filter_params ?? [];
-        $jenis  = $fp['jenis_template'] ?? 'metadata';
+        $fp = $tampilan->filter_params ?? [];
+        $jenis = $fp['jenis_template'] ?? 'metadata';
 
         // ── Map metadata_id => location_ids (per-metadata, dari isi_tampilan) ──
         $metaLocMap = [];
@@ -1797,7 +1818,7 @@ class TemplateController extends Controller
         // ── Kumpulkan semua location_id unik yang dipakai (untuk badge/info) ──
         $allLocationIds = collect($metaLocMap)->flatten()->unique()->filter()->values()->all();
 
-        $existingLocations = !empty($allLocationIds)
+        $existingLocations = ! empty($allLocationIds)
             ? Location::whereIn('location_id', $allLocationIds)
                 ->select('location_id', 'nama_wilayah')
                 ->get()
@@ -1807,7 +1828,7 @@ class TemplateController extends Controller
         $selectedKlasifikasi = $fp['klasifikasi'] ?? null;
 
         // FIX: fallback — baca dari metadata pertama jika fp['klasifikasi'] kosong
-        if (!$selectedKlasifikasi && $jenis === 'klasifikasi') {
+        if (! $selectedKlasifikasi && $jenis === 'klasifikasi') {
             $firstMetadata = $tampilan->isiTampilan->first()?->metadata;
             if ($firstMetadata && $firstMetadata->klasifikasi_id) {
                 $firstMetadata->load('klasifikasi');
@@ -1817,8 +1838,8 @@ class TemplateController extends Controller
 
         // ── Daftar klasifikasi (untuk dropdown, dipakai jenis klasifikasi) ──
         $klasifikasiList = Klasifikasi::whereHas('metadata', function ($q) {
-                $q->where('status', Metadata::STATUS_ACTIVE);
-            })
+            $q->where('status', Metadata::STATUS_ACTIVE);
+        })
             ->orderBy('nama_klasifikasi')
             ->pluck('nama_klasifikasi');
 
@@ -1827,7 +1848,7 @@ class TemplateController extends Controller
             ->with('klasifikasi')
             ->orderBy('nama')
             ->get(['metadata_id', 'nama', 'klasifikasi_id', 'satuan_data', 'frekuensi_penerbitan'])
-            ->map(fn($m) => array_merge(
+            ->map(fn ($m) => array_merge(
                 $m->toArray(),
                 ['klasifikasi' => $m->klasifikasi?->nama_klasifikasi]
             ));
@@ -1844,7 +1865,7 @@ class TemplateController extends Controller
             'klasifikasiList',
         ));
     }
- 
+
     // ═══════════════════════════════════════════════════════════
     // UPDATE — simpan perubahan template
     // ═══════════════════════════════════════════════════════════
@@ -1857,15 +1878,15 @@ class TemplateController extends Controller
         $this->guardLockedTemplate($tampilan);
 
         $request->validate([
-            'nama_tampilan'         => 'required|string|max:100',
-            'metadata_ids'          => 'required|array|min:1',
-            'metadata_ids.*'        => 'integer|exists:metadata,metadata_id',
+            'nama_tampilan' => 'required|string|max:100',
+            'metadata_ids' => 'required|array|min:1',
+            'metadata_ids.*' => 'integer|exists:metadata,metadata_id',
             'metadata_location_ids' => 'nullable|string',
-            'location_ids'          => 'nullable|array',
-            'location_ids.*'        => 'integer|exists:location,location_id',
-            'klasifikasi'           => 'nullable|string',
-            'urutan_by'             => 'nullable|array',
-            'urutan_by.*'           => 'in:klasifikasi,wilayah',
+            'location_ids' => 'nullable|array',
+            'location_ids.*' => 'integer|exists:location,location_id',
+            'klasifikasi' => 'nullable|string',
+            'urutan_by' => 'nullable|array',
+            'urutan_by.*' => 'in:klasifikasi,wilayah',
         ]);
 
         $metaLocMap = [];
@@ -1889,7 +1910,7 @@ class TemplateController extends Controller
         }
 
         if ($request->has('urutan_by')) {
-            $urutanBy  = $request->input('urutan_by', []);
+            $urutanBy = $request->input('urutan_by', []);
             $fp['urutan_by'] = count($urutanBy) === 2 ? 'keduanya' : ($urutanBy[0] ?? null);
         }
 
@@ -1902,29 +1923,29 @@ class TemplateController extends Controller
         IsiTampilan::where('tampilan_id', $tampilan->tampilan_id)->delete();
 
         foreach ($request->metadata_ids as $metadataId) {
-            if (!empty($metaLocMap) && array_key_exists((string) $metadataId, $metaLocMap)) {
+            if (! empty($metaLocMap) && array_key_exists((string) $metadataId, $metaLocMap)) {
                 $locIds = array_map('intval', (array) $metaLocMap[(string) $metadataId]);
                 $locIds = array_filter($locIds);
                 $locIds = array_values($locIds);
-            } elseif (!empty($flatLocationIds)) {
+            } elseif (! empty($flatLocationIds)) {
                 $locIds = array_map('intval', $flatLocationIds);
             } else {
                 $locIds = [];
             }
 
             IsiTampilan::create([
-                'tampilan_id'  => $tampilan->tampilan_id,
-                'metadata_id'  => $metadataId,
-                'location_ids' => !empty($locIds) ? $locIds : null,
+                'tampilan_id' => $tampilan->tampilan_id,
+                'metadata_id' => $metadataId,
+                'location_ids' => ! empty($locIds) ? $locIds : null,
             ]);
         }
 
         if ($request->wantsJson()) {
             return response()->json([
-                'success'     => true,
-                'message'     => "Template \"{$tampilan->nama_tampilan}\" berhasil diperbarui.",
+                'success' => true,
+                'message' => "Template \"{$tampilan->nama_tampilan}\" berhasil diperbarui.",
                 'tampilan_id' => $tampilan->tampilan_id,
-                'redirect'    => route('data.index', ['template_id' => $tampilan->tampilan_id]),
+                'redirect' => route('data.index', ['template_id' => $tampilan->tampilan_id]),
             ]);
         }
 
@@ -1948,7 +1969,7 @@ class TemplateController extends Controller
         $tampilan->load('isiTampilan.metadata');
 
         $metadataIds = $tampilan->isiTampilan->pluck('metadata_id')->toArray();
-        $fp          = $tampilan->filter_params ?? [];
+        $fp = $tampilan->filter_params ?? [];
         $locationIds = $fp['location_ids'] ?? [];
 
         $metadataList = Metadata::whereIn('metadata_id', $metadataIds)
@@ -1958,24 +1979,26 @@ class TemplateController extends Controller
             ->get(['metadata_id', 'nama', 'klasifikasi_id', 'satuan_data', 'frekuensi_penerbitan']);
 
         $grouped = [
-            'dekade'   => [],
-            'tahunan'  => [],
+            'dekade' => [],
+            'tahunan' => [],
             'semester' => [],
-            'kuartal'  => [],
-            'bulanan'  => [],
+            'kuartal' => [],
+            'bulanan' => [],
         ];
 
         foreach ($metadataList as $m) {
             $freq = strtolower($m->frekuensi_penerbitan);
-            if (!isset($grouped[$freq])) continue;
+            if (! isset($grouped[$freq])) {
+                continue;
+            }
 
             $item = $m->toArray();
-            $item['locations'] = !empty($locationIds)
+            $item['locations'] = ! empty($locationIds)
                 ? Location::whereIn('location_id', $locationIds)
                     ->select('location_id', 'nama_wilayah')
                     ->get()
-                    ->map(fn($l) => [
-                        'location_id'  => $l->location_id,
+                    ->map(fn ($l) => [
+                        'location_id' => $l->location_id,
                         'nama_wilayah' => $l->nama_wilayah,
                         'has_children' => $this->hasChildrenWithData($l->location_id, $m->metadata_id),
                     ])->toArray()
@@ -1985,11 +2008,11 @@ class TemplateController extends Controller
         }
 
         return response()->json([
-            'success'       => true,
-            'tampilan_id'   => $tampilan->tampilan_id,
+            'success' => true,
+            'tampilan_id' => $tampilan->tampilan_id,
             'nama_tampilan' => $tampilan->nama_tampilan,
             'filter_params' => $fp,
-            'grouped'       => $grouped,
+            'grouped' => $grouped,
         ]);
     }
 
@@ -2000,14 +2023,14 @@ class TemplateController extends Controller
     public function fetchData(Request $request)
     {
         $request->validate([
-            'metadata_id'  => 'required|integer|exists:metadata,metadata_id',
+            'metadata_id' => 'required|integer|exists:metadata,metadata_id',
             // allow integer including 0 as sentinel for Indonesia
-            'location_id'  => 'required|integer',
-            'frekuensi'    => 'required|string',
-            'year_from'    => 'nullable|integer',
-            'year_to'      => 'nullable|integer',
-            'period_from'  => 'nullable|integer',
-            'period_to'    => 'nullable|integer',
+            'location_id' => 'required|integer',
+            'frekuensi' => 'required|string',
+            'year_from' => 'nullable|integer',
+            'year_to' => 'nullable|integer',
+            'period_from' => 'nullable|integer',
+            'period_to' => 'nullable|integer',
         ]);
 
         $query = Data::with(['time', 'location'])
@@ -2026,7 +2049,7 @@ class TemplateController extends Controller
 
         // Honoring per_page param (client may request large page to fetch all)
         $perPage = max(1, (int) ($request->input('per_page', 10)));
-        $page    = max(1, (int) ($request->input('page', 1)));
+        $page = max(1, (int) ($request->input('page', 1)));
 
         // Ambil semua baris yang cocok, urutkan berdasarkan tanggal input terbaru
         // sehingga ketika kita melakukan unique('time_id') kita mendapatkan baris
@@ -2041,12 +2064,23 @@ class TemplateController extends Controller
         // Sort ascending by time so chart shows timeline left→right chronologically.
         $sorted = $uniqueByTime->sortBy(function ($d) {
             $t = $d->time;
-            if (!$t) return 0;
-            if (!empty($t->decade)) return (int) $t->decade;
+            if (! $t) {
+                return 0;
+            }
+            if (! empty($t->decade)) {
+                return (int) $t->decade;
+            }
             // use composite keys for semester/quarter/month
-            if (!empty($t->year) && !empty($t->semester)) return $t->year * 100 + $t->semester;
-            if (!empty($t->year) && !empty($t->quarter))  return $t->year * 100 + $t->quarter;
-            if (!empty($t->year) && !empty($t->month))    return $t->year * 100 + $t->month;
+            if (! empty($t->year) && ! empty($t->semester)) {
+                return $t->year * 100 + $t->semester;
+            }
+            if (! empty($t->year) && ! empty($t->quarter)) {
+                return $t->year * 100 + $t->quarter;
+            }
+            if (! empty($t->year) && ! empty($t->month)) {
+                return $t->year * 100 + $t->month;
+            }
+
             return (int) ($t->year ?? 0);
         })->values();
 
@@ -2056,9 +2090,9 @@ class TemplateController extends Controller
 
         return response()->json([
             'success' => true,
-            'data'    => $paged->all(),
-            'total'   => $total,
-            'pages'   => (int) ceil($total / $perPage),
+            'data' => $paged->all(),
+            'total' => $total,
+            'pages' => (int) ceil($total / $perPage),
             'current' => $page,
         ]);
     }
@@ -2073,35 +2107,69 @@ class TemplateController extends Controller
      */
     private function applyTimeFilter($query, Request $request)
     {
-        $frekuensi  = strtolower($request->input('frekuensi', ''));
-        $yearFrom   = $request->input('year_from');
-        $yearTo     = $request->input('year_to');
+        $frekuensi = strtolower($request->input('frekuensi', ''));
+        $yearFrom = $request->input('year_from');
+        $yearTo = $request->input('year_to');
         $periodFrom = $request->input('period_from');
-        $periodTo   = $request->input('period_to');
+        $periodTo = $request->input('period_to');
 
-        if (!$frekuensi) return $query;
+        if (! $frekuensi) {
+            return $query;
+        }
 
         if ($frekuensi === 'dekade') {
-            if ($periodFrom) $query->whereHas('time', fn($q) => $q->where('decade', '>=', $periodFrom));
-            if ($periodTo)   $query->whereHas('time', fn($q) => $q->where('decade', '<=', $periodTo));
+            if ($periodFrom) {
+                $query->whereHas('time', fn ($q) => $q->where('decade', '>=', $periodFrom));
+            }
+            if ($periodTo) {
+                $query->whereHas('time', fn ($q) => $q->where('decade', '<=', $periodTo));
+            }
         } elseif ($frekuensi === 'tahunan') {
-            if ($periodFrom) $query->whereHas('time', fn($q) => $q->where('year', '>=', $periodFrom));
-            if ($periodTo)   $query->whereHas('time', fn($q) => $q->where('year', '<=', $periodTo));
+            if ($periodFrom) {
+                $query->whereHas('time', fn ($q) => $q->where('year', '>=', $periodFrom));
+            }
+            if ($periodTo) {
+                $query->whereHas('time', fn ($q) => $q->where('year', '<=', $periodTo));
+            }
         } elseif ($frekuensi === 'semester') {
-            if ($yearFrom)   $query->whereHas('time', fn($q) => $q->where('year', '>=', $yearFrom));
-            if ($yearTo)     $query->whereHas('time', fn($q) => $q->where('year', '<=', $yearTo));
-            if ($periodFrom) $query->whereHas('time', fn($q) => $q->where('semester', '>=', $periodFrom));
-            if ($periodTo)   $query->whereHas('time', fn($q) => $q->where('semester', '<=', $periodTo));
+            if ($yearFrom) {
+                $query->whereHas('time', fn ($q) => $q->where('year', '>=', $yearFrom));
+            }
+            if ($yearTo) {
+                $query->whereHas('time', fn ($q) => $q->where('year', '<=', $yearTo));
+            }
+            if ($periodFrom) {
+                $query->whereHas('time', fn ($q) => $q->where('semester', '>=', $periodFrom));
+            }
+            if ($periodTo) {
+                $query->whereHas('time', fn ($q) => $q->where('semester', '<=', $periodTo));
+            }
         } elseif ($frekuensi === 'kuartal') {
-            if ($yearFrom)   $query->whereHas('time', fn($q) => $q->where('year', '>=', $yearFrom));
-            if ($yearTo)     $query->whereHas('time', fn($q) => $q->where('year', '<=', $yearTo));
-            if ($periodFrom) $query->whereHas('time', fn($q) => $q->where('quarter', '>=', $periodFrom));
-            if ($periodTo)   $query->whereHas('time', fn($q) => $q->where('quarter', '<=', $periodTo));
+            if ($yearFrom) {
+                $query->whereHas('time', fn ($q) => $q->where('year', '>=', $yearFrom));
+            }
+            if ($yearTo) {
+                $query->whereHas('time', fn ($q) => $q->where('year', '<=', $yearTo));
+            }
+            if ($periodFrom) {
+                $query->whereHas('time', fn ($q) => $q->where('quarter', '>=', $periodFrom));
+            }
+            if ($periodTo) {
+                $query->whereHas('time', fn ($q) => $q->where('quarter', '<=', $periodTo));
+            }
         } elseif ($frekuensi === 'bulanan') {
-            if ($yearFrom)   $query->whereHas('time', fn($q) => $q->where('year', '>=', $yearFrom));
-            if ($yearTo)     $query->whereHas('time', fn($q) => $q->where('year', '<=', $yearTo));
-            if ($periodFrom) $query->whereHas('time', fn($q) => $q->where('month', '>=', $periodFrom));
-            if ($periodTo)   $query->whereHas('time', fn($q) => $q->where('month', '<=', $periodTo));
+            if ($yearFrom) {
+                $query->whereHas('time', fn ($q) => $q->where('year', '>=', $yearFrom));
+            }
+            if ($yearTo) {
+                $query->whereHas('time', fn ($q) => $q->where('year', '<=', $yearTo));
+            }
+            if ($periodFrom) {
+                $query->whereHas('time', fn ($q) => $q->where('month', '>=', $periodFrom));
+            }
+            if ($periodTo) {
+                $query->whereHas('time', fn ($q) => $q->where('month', '<=', $periodTo));
+            }
         }
 
         return $query;
@@ -2113,20 +2181,22 @@ class TemplateController extends Controller
      */
     private function checkMetadataHasDataInPeriod(int $metadataId, array $locationIds, Request $request): bool
     {
-        $frekuensi  = strtolower($request->input('frekuensi', ''));
-        $yearFrom   = $request->input('year_from');
-        $yearTo     = $request->input('year_to');
+        $frekuensi = strtolower($request->input('frekuensi', ''));
+        $yearFrom = $request->input('year_from');
+        $yearTo = $request->input('year_to');
         $periodFrom = $request->input('period_from');
-        $periodTo   = $request->input('period_to');
+        $periodTo = $request->input('period_to');
 
         // Jika tidak ada filter waktu sama sekali, tampilkan semua
         $hasTimeFilter = $frekuensi && ($yearFrom || $yearTo || $periodFrom || $periodTo);
-        if (!$hasTimeFilter) return true;
+        if (! $hasTimeFilter) {
+            return true;
+        }
 
         $query = Data::where('metadata_id', $metadataId)
             ->where('status', Data::STATUS_AVAILABLE);
 
-        if (!empty($locationIds)) {
+        if (! empty($locationIds)) {
             $query->whereIn('location_id', $locationIds);
         }
 
@@ -2137,36 +2207,42 @@ class TemplateController extends Controller
 
     private function hasChildrenWithData(int $locationId, int $metadataId): bool
     {
-        $locStr     = (string) $locationId;
+        $locStr = (string) $locationId;
         $childLevel = $this->getDirectChildLevel($locStr);
 
-        if (!$childLevel) return false;
+        if (! $childLevel) {
+            return false;
+        }
 
         $childSuffix = match ($childLevel) {
             'kabupaten' => ['suffix' => '000000', 'not_suffix' => '00000000'],
             'kecamatan' => ['suffix' => '0000',   'not_suffix' => '000000'],
-            'desa'      => ['suffix' => null,      'not_suffix' => '0000'],
-            default     => null,
+            'desa' => ['suffix' => null,      'not_suffix' => '0000'],
+            default => null,
         };
 
-        if (!$childSuffix) return false;
+        if (! $childSuffix) {
+            return false;
+        }
 
         $prefix = $this->getLocationPrefix($locStr);
 
-        $childLocQuery = Location::where('location_id', 'like', $prefix . '%')
+        $childLocQuery = Location::where('location_id', 'like', $prefix.'%')
             ->where('location_id', '!=', $locStr);
 
         if ($childSuffix['suffix']) {
-            $childLocQuery->whereRaw("RIGHT(CAST(location_id AS CHAR), ?) = ?",
+            $childLocQuery->whereRaw('RIGHT(CAST(location_id AS CHAR), ?) = ?',
                 [strlen($childSuffix['suffix']), $childSuffix['suffix']]);
         }
 
-        $childLocQuery->whereRaw("RIGHT(CAST(location_id AS CHAR), ?) != ?",
+        $childLocQuery->whereRaw('RIGHT(CAST(location_id AS CHAR), ?) != ?',
             [strlen($childSuffix['not_suffix']), $childSuffix['not_suffix']]);
 
         $candidateIds = $childLocQuery->pluck('location_id')->toArray();
 
-        if (empty($candidateIds)) return false;
+        if (empty($candidateIds)) {
+            return false;
+        }
 
         return Data::where('metadata_id', $metadataId)
             ->where('status', Data::STATUS_AVAILABLE)
@@ -2229,8 +2305,8 @@ class TemplateController extends Controller
         return match ($childLevel) {
             'kabupaten' => substr($locationId, 0, 2),  // PP
             'kecamatan' => substr($locationId, 0, 4),  // PPKK
-            'desa'      => substr($locationId, 0, 6),  // PPKKKK (atau sesuai format)
-            default     => $locationId,
+            'desa' => substr($locationId, 0, 6),  // PPKKKK (atau sesuai format)
+            default => $locationId,
         };
     }
 }
