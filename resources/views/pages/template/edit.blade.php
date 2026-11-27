@@ -968,7 +968,7 @@ function onMetaSearchFocus() {
     const box = document.getElementById('metaDropList');
     if (!box.classList.contains('hidden')) return;
     if (!metaCache) return;
-    renderMetaDrop(metaCache);
+    renderMetaDrop(filterMetaCache(document.getElementById('metaSearch').value));
 }
 
 function onMetaSearchInput() {
@@ -976,11 +976,16 @@ function onMetaSearchInput() {
     const q = document.getElementById('metaSearch').value.trim();
     metaTimeout = setTimeout(() => {
         if (!metaCache) return;
-        const filtered = q
-            ? metaCache.filter(m => (m.nama || '').toLowerCase().includes(q.toLowerCase()))
-            : metaCache;
-        renderMetaDrop(filtered);
+        renderMetaDrop(filterMetaCache(q));
     }, 150);
+}
+
+function filterMetaCache(query) {
+    const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
+    return metaCache.filter(m => {
+        const name = (m.nama || '').toLowerCase();
+        return terms.every(term => name.includes(term));
+    });
 }
 
 function renderMetaDrop(results) {
@@ -1027,8 +1032,7 @@ function toggleMeta(id, nama, klasifikasi, satuan, frekuensi) {
     else { selectedMeta[id] = { metadata_id: id, nama, klasifikasi, satuan_data: satuan, frekuensi_penerbitan: frekuensi }; }
     renderMetaChips();
     const q = document.getElementById('metaSearch').value.trim();
-    const list = metaCache ? (q ? metaCache.filter(m => m.nama.toLowerCase().includes(q.toLowerCase())) : metaCache) : null;
-    if (list) renderMetaDrop(list);
+    if (metaCache) renderMetaDrop(filterMetaCache(q));
 }
 
 function renderMetaChips() {

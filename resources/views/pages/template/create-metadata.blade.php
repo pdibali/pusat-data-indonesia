@@ -599,40 +599,62 @@ function mGetDeepestLocId() {
 let selectedMeta = {};
 let metaTimeout  = null;
 let metaLastResults = [];
+let metaSearchController = null;
 
-async function fetchMetaSearch(q) {
+async function fetchMetaSearch(q, signal) {
     const params = new URLSearchParams();
     if (q) params.append('q', q);
-    try {
-        const r = await fetch(SEARCH_META_URL + '?' + params.toString(), {
-            headers: { 'Accept': 'application/json' }
-        });
-        if (!r.ok) return [];
-        return await r.json();
-    } catch (e) {
-        console.error('search metadata error', e);
-        return [];
+    const r = await fetch(SEARCH_META_URL + '?' + params.toString(), {
+        headers: { 'Accept': 'application/json' },
+        signal
+    });
+    if (!r.ok) {
+        throw new Error(`Metadata search failed with status ${r.status}`);
     }
+    const results = await r.json();
+    if (!Array.isArray(results)) {
+        throw new Error('Metadata search returned an invalid response');
+    }
+    return results;
 }
 
 function onMetaSearchFocus() {
     const box = document.getElementById('metaDropList');
     if (!box.classList.contains('hidden')) return;
-    loadMetaDrop('');
+    loadMetaDrop(document.getElementById('metaSearch').value.trim());
 }
 
 function onMetaSearchInput() {
     clearTimeout(metaTimeout);
+    if (metaSearchController) {
+        metaSearchController.abort();
+        metaSearchController = null;
+    }
     const q = document.getElementById('metaSearch').value.trim();
     metaTimeout = setTimeout(() => loadMetaDrop(q), 250);
 }
 
 async function loadMetaDrop(q) {
+    if (metaSearchController) metaSearchController.abort();
+    const controller = new AbortController();
+    metaSearchController = controller;
     const box = document.getElementById('metaDropList');
     box.innerHTML = '<p class="px-4 py-3 text-xs text-gray-400 text-center"><i class="fas fa-circle-notch fa-spin mr-1"></i> Memuat...</p>';
     box.classList.remove('hidden');
 
-    const results = await fetchMetaSearch(q);
+    let results;
+    try {
+        results = await fetchMetaSearch(q, controller.signal);
+    } catch (e) {
+        if (controller.signal.aborted || metaSearchController !== controller) return;
+        metaSearchController = null;
+        console.error('search metadata error', e);
+        box.innerHTML = '<p class="px-4 py-3 text-xs text-red-500 text-center">Pencarian gagal dimuat. Silakan coba lagi.</p>';
+        return;
+    }
+
+    if (metaSearchController !== controller) return;
+    metaSearchController = null;
     metaLastResults = results;
     renderMetaDrop(results);
 }
@@ -1246,8 +1268,15 @@ function escH(s) {
 }
 
 document.addEventListener('click', e => {
-    if (!document.getElementById('metaDropWrap').contains(e.target))
+    const metaDropWrap = document.getElementById('metaDropWrap');
+    if (!metaDropWrap.contains(e.target)) {
+        clearTimeout(metaTimeout);
+        if (metaSearchController) {
+            metaSearchController.abort();
+            metaSearchController = null;
+        }
         document.getElementById('metaDropList').classList.add('hidden');
+    }
     if (e.target === document.getElementById('modalSave')) closeModal();
 });
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModal(); });

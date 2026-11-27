@@ -106,11 +106,6 @@ class TemplateController extends Controller
         $query = Metadata::where('status', Metadata::STATUS_ACTIVE)
             ->orderBy('nama');
 
-        if ($q !== '') {
-            // Prefix match: "jum" → nama yang DIAWALI "jum" (bisa manfaatin index, jauh lebih cepat)
-            $query->where('nama', 'like', "{$q}%");
-        }
-
         if ($klasifikasi !== '') {
             $query->whereHas('klasifikasi', fn($q) => $q->where('nama_klasifikasi', $klasifikasi));
         }
@@ -124,9 +119,29 @@ class TemplateController extends Controller
 
         $limit = ($q === '' && $klasifikasi === '' && $locationId === '') ? 20 : 30;
 
+        $resultsQuery = clone $query;
+        if ($q !== '') {
+            $resultsQuery->where('nama', 'like', "{$q}%");
+        }
+
+        $results = $resultsQuery->with('klasifikasi')
+            ->limit($limit)
+            ->get(['metadata_id', 'nama', 'klasifikasi_id', 'satuan_data', 'frekuensi_penerbitan']);
+
+        if ($q !== '' && $results->isEmpty()) {
+            $searchTerms = preg_split('/\s+/u', $q, -1, PREG_SPLIT_NO_EMPTY) ?: [];
+            $fallbackQuery = clone $query;
+            foreach ($searchTerms as $term) {
+                $fallbackQuery->where('nama', 'like', "%{$term}%");
+            }
+
+            $results = $fallbackQuery->with('klasifikasi')
+                ->limit($limit)
+                ->get(['metadata_id', 'nama', 'klasifikasi_id', 'satuan_data', 'frekuensi_penerbitan']);
+        }
+
         return response()->json(
-            $query->with('klasifikasi')->limit($limit)->get(['metadata_id', 'nama', 'klasifikasi_id', 'satuan_data', 'frekuensi_penerbitan'])
-                ->map(fn($m) => array_merge($m->toArray(), ['klasifikasi' => $m->klasifikasi?->nama_klasifikasi]))
+            $results->map(fn($m) => array_merge($m->toArray(), ['klasifikasi' => $m->klasifikasi?->nama_klasifikasi]))
         );
     }
 
