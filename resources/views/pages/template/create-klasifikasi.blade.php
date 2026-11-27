@@ -80,7 +80,7 @@
         <div class="mb-4">
             <label class="block text-xs text-gray-500 font-medium mb-2">
                 <i class="fas fa-map-marker-alt mr-1 text-gray-400"></i> Wilayah
-                <span class="text-gray-400 font-normal">(opsional — pilih hingga level yang diinginkan)</span>
+                <span class="text-gray-400 font-normal">(pilih hingga tingkat wilayah yang diinginkan)</span>
             </label>
             
             <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -438,27 +438,25 @@ const klasifikasiList = @json($klasifikasiList->values());
 
 function renderKlasifikasiDropdown(items) {
     const drop = document.getElementById('dropKlasifikasi');
+    drop.innerHTML = '';
 
     if (!items.length) {
-        drop.innerHTML = `
-            <div class="px-3 py-2 text-xs text-gray-400">
-                Tidak ada klasifikasi ditemukan
-            </div>
-        `;
+        const emptyMessage = document.createElement('div');
+        emptyMessage.className = 'px-3 py-2 text-xs text-gray-400';
+        emptyMessage.textContent = 'Tidak ada klasifikasi ditemukan';
+        drop.appendChild(emptyMessage);
         drop.classList.remove('hidden');
         return;
     }
 
-    drop.innerHTML = items.map(item => `
-        <button
-            type="button"
-            onclick="selectKlasifikasi('${item.replace(/'/g, "\\'")}')"
-            class="w-full text-left px-3 py-2 text-sm hover:bg-violet-50
-                   transition-colors border-b border-gray-100 last:border-0"
-        >
-            ${item}
-        </button>
-    `).join('');
+    items.forEach(item => {
+        const option = document.createElement('button');
+        option.type = 'button';
+        option.className = 'w-full text-left px-3 py-2 text-sm hover:bg-violet-50 transition-colors border-b border-gray-100 last:border-0';
+        option.textContent = item;
+        option.addEventListener('click', () => selectKlasifikasi(item));
+        drop.appendChild(option);
+    });
 
     drop.classList.remove('hidden');
 }

@@ -192,36 +192,6 @@ class TemplateController extends Controller
             'bulanan' => [],
         ];
 
-        // foreach ($metadataList as $m) {
-        //     $freq = strtolower($m->frekuensi_penerbitan);
-        //     if (!isset($grouped[$freq])) continue;
-
-        //     // Cek apakah ada data dengan filter waktu (jika diberikan)
-        //     $hasData = $this->checkMetadataHasDataInPeriod(
-        //         $m->metadata_id,
-        //         $locationIds,
-        //         $request
-        //     );
-
-        //     if (!$hasData) continue;
-
-        //     $item = $m->toArray();
-
-        //     if (!empty($locationIds)) {
-        //         $item['locations'] = Location::whereIn('location_id', $locationIds)
-        //             ->select('location_id', 'nama_wilayah')
-        //             ->get()
-        //             ->map(fn($l) => [
-        //                 'location_id'  => $l->location_id,
-        //                 'nama_wilayah' => $l->nama_wilayah,
-        //                 'has_children' => $this->hasChildrenWithData($l->location_id, $m->metadata_id),
-        //             ])->toArray();
-        //     } else {
-        //         $item['locations'] = [];
-        //     }
-
-        //     $grouped[$freq][] = $item;
-        // }
         foreach ($metadataList as $m) {
             $freq = strtolower($m['frekuensi_penerbitan'] ?? '');
             if (! isset($grouped[$freq])) {
@@ -280,7 +250,7 @@ class TemplateController extends Controller
         ]);
 
         $klasifikasi = $request->klasifikasi;
-        $locationIds = array_map('intval', $request->input('location_ids', []));
+        $locationIds = array_values(array_unique(array_map('intval', $request->input('location_ids', []))));
 
         $query = Metadata::where('status', Metadata::STATUS_ACTIVE)
             ->whereHas('klasifikasi', fn ($q) => $q->where('nama_klasifikasi', $klasifikasi))
@@ -301,6 +271,43 @@ class TemplateController extends Controller
             ? Location::whereIn('location_id', $locationIds)
                 ->pluck('nama_wilayah', 'location_id')
             : collect();
+
+        $availablePairs = [];
+        $hasChildrenPairs = [];
+
+        if (! empty($locationIds) && $metadataList->isNotEmpty()) {
+            $metadataIds = $metadataList->pluck('metadata_id')->map(fn ($id) => (int) $id)->all();
+            $availableDataQuery = Data::whereIn('metadata_id', $metadataIds)
+                ->whereIn('location_id', $locationIds)
+                ->where('status', Data::STATUS_AVAILABLE);
+            $availableDataQuery = $this->applyTimeFilter($availableDataQuery, $request);
+
+            foreach ($availableDataQuery->distinct()->get(['metadata_id', 'location_id']) as $dataRow) {
+                $availablePairs[$dataRow->metadata_id.'_'.$dataRow->location_id] = true;
+            }
+
+            $parentsByChild = [];
+            foreach ($locationIds as $locationId) {
+                foreach ($this->getDirectChildLocationIds($locationId) as $childLocationId) {
+                    $parentsByChild[(string) $childLocationId][] = $locationId;
+                }
+            }
+
+            $childLocationIds = array_keys($parentsByChild);
+            if (! empty($childLocationIds)) {
+                $childDataRows = Data::whereIn('metadata_id', $metadataIds)
+                    ->whereIn('location_id', $childLocationIds)
+                    ->where('status', Data::STATUS_AVAILABLE)
+                    ->distinct()
+                    ->get(['metadata_id', 'location_id']);
+
+                foreach ($childDataRows as $dataRow) {
+                    foreach ($parentsByChild[(string) $dataRow->location_id] ?? [] as $parentId) {
+                        $hasChildrenPairs[$dataRow->metadata_id.'_'.$parentId] = true;
+                    }
+                }
+            }
+        }
 
         $rows = [];
         $grouped = [
@@ -340,13 +347,8 @@ class TemplateController extends Controller
 
             // Jika pilih wilayah → buat metadata × wilayah
             foreach ($locationIds as $locId) {
-                $checkQuery = Data::where('metadata_id', $m->metadata_id)
-                    ->where('location_id', $locId)
-                    ->where('status', Data::STATUS_AVAILABLE);
-
-                $checkQuery = $this->applyTimeFilter($checkQuery, $request);
-
-                if (! $checkQuery->exists()) {
+                $pairKey = $m->metadata_id.'_'.$locId;
+                if (! isset($availablePairs[$pairKey])) {
                     continue;
                 }
 
@@ -358,7 +360,7 @@ class TemplateController extends Controller
                     'frekuensi_penerbitan' => $m->frekuensi_penerbitan,
                     'location_id' => $locId,
                     'nama_wilayah' => $locationMap[$locId] ?? '-',
-                    'has_children' => $this->hasChildrenWithData($locId, $m->metadata_id),
+                    'has_children' => isset($hasChildrenPairs[$pairKey]),
                     'depth' => 0,
                 ];
 
@@ -2207,11 +2209,25 @@ class TemplateController extends Controller
 
     private function hasChildrenWithData(int $locationId, int $metadataId): bool
     {
+        $candidateIds = $this->getDirectChildLocationIds($locationId);
+
+        if (empty($candidateIds)) {
+            return false;
+        }
+
+        return Data::where('metadata_id', $metadataId)
+            ->where('status', Data::STATUS_AVAILABLE)
+            ->whereIn('location_id', $candidateIds)
+            ->exists();
+    }
+
+    private function getDirectChildLocationIds(int $locationId): array
+    {
         $locStr = (string) $locationId;
         $childLevel = $this->getDirectChildLevel($locStr);
 
         if (! $childLevel) {
-            return false;
+            return [];
         }
 
         $childSuffix = match ($childLevel) {
@@ -2222,7 +2238,7 @@ class TemplateController extends Controller
         };
 
         if (! $childSuffix) {
-            return false;
+            return [];
         }
 
         $prefix = $this->getLocationPrefix($locStr);
@@ -2231,23 +2247,14 @@ class TemplateController extends Controller
             ->where('location_id', '!=', $locStr);
 
         if ($childSuffix['suffix']) {
-            $childLocQuery->whereRaw('RIGHT(CAST(location_id AS CHAR), ?) = ?',
+            $childLocQuery->whereRaw('SUBSTR(CAST(location_id AS CHAR), -?) = ?',
                 [strlen($childSuffix['suffix']), $childSuffix['suffix']]);
         }
 
-        $childLocQuery->whereRaw('RIGHT(CAST(location_id AS CHAR), ?) != ?',
+        $childLocQuery->whereRaw('SUBSTR(CAST(location_id AS CHAR), -?) != ?',
             [strlen($childSuffix['not_suffix']), $childSuffix['not_suffix']]);
 
-        $candidateIds = $childLocQuery->pluck('location_id')->toArray();
-
-        if (empty($candidateIds)) {
-            return false;
-        }
-
-        return Data::where('metadata_id', $metadataId)
-            ->where('status', Data::STATUS_AVAILABLE)
-            ->whereIn('location_id', $candidateIds)
-            ->exists();
+        return $childLocQuery->pluck('location_id')->toArray();
     }
 
     /**

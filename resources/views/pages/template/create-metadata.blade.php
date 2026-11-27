@@ -82,7 +82,7 @@
             <div>
                 <label class="block text-xs text-gray-500 font-medium mb-2">
                     <i class="fas fa-map-marker-alt mr-1 text-gray-400"></i> Wilayah
-                    <span class="text-gray-400 font-normal">(opsional — pilih hingga level yang diinginkan)</span>
+                    <span class="text-gray-400 font-normal">(pilih hingga tingkat wilayah yang diinginkan)</span>
                 </label>
 
                 <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">

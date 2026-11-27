@@ -27,7 +27,7 @@
         <h2 class="text-sm font-bold text-gray-700 mb-4 flex items-center gap-2">
             <span class="inline-flex items-center justify-center w-5 h-5 rounded-full bg-emerald-500 text-white text-xs font-bold">1</span>
             Pilih Wilayah
-            <span class="text-xs font-normal text-gray-400">(pilih sampai tingkat yang diinginkan)</span>
+            <span class="text-xs font-normal text-gray-400">(pilih hingga tingkat wilayah yang diinginkan)</span>
         </h2>
 
         <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
